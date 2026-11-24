@@ -1,2 +1,14 @@
 Away,Home,Day,Slate,Walters (Home),Market (Home),Edge,Bet,Flags,Injuries,HFA,Saved,Source
 IND,HOU,Thu,Thu,-6.77,-12.5,5.73,IND +12.5,🚑 QB,50,1.5,,backfill
+MIA,BUF,Sun,Sun early,-17.59,-16.5,1.09,BUF -16.5,🚑 QB,50,1.5,,backfill
+NO,CHI,Sun,Sun early,-12.39,-11.5,0.89,,,50,1.5,,backfill
+TEN,DAL,Sun,Sun early,-11.49,-7.5,3.99,DAL -7.5,,50,1.5,,backfill
+TB,DET,Sun,Sun early,-5.96,-3.5,2.46,DET -3.5,,50,1.5,,backfill
+ARI,KC,Sun,Sun early,-17.59,-15.5,2.09,KC -15.5,🚑 QB,50,1.5,,backfill
+PIT,PHI,Sun,Sun early,1.23,3.5,2.27,PHI +3.5,🚑 QB,50,1.5,,backfill
+BAL,CAR,Sun,Sun early,-4.96,-2.5,2.46,CAR -2.5,🚑 QB,50,1.5,,backfill
+NYJ,LAC,Sun,Sun late,0.2,-3.0,3.2,NYJ +3.0,🚑 QB,50,1.5,,backfill
+LV,DEN,Sun,Sun late,-12.93,-11.5,1.43,DEN -11.5,,50,1.5,,backfill
+JAX,NYG,Sun,Sun late,3.57,6.0,2.43,NYG +6.0,,50,1.5,,backfill
+MIN,SF,Sun,Sun night,-7.83,-4.5,3.33,SF -4.5,🚑 QB 🌍 INTL,50,1.5,,backfill
+CIN,WSH,Mon,Mon,2.18,6.0,3.82,WSH +6.0,,50,1.5,,backfill
