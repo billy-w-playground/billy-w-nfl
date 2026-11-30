@@ -4,3 +4,13 @@ CHI,DET,Thu,Thu,-2.31,1.5,3.81,DET +1.5,🚑 QB,50,1.5,,backfill
 PHI,DAL,Thu,Thu,-7.46,-8.5,1.04,PHI +8.5,🚑 QB,50,1.5,,backfill
 KC,BUF,Thu,Thu,-2.86,-3.0,0.14,,🚑 QB,50,1.5,,backfill
 DEN,PIT,Fri,Fri,3.74,4.5,0.76,,🚑 QB,50,1.5,,backfill
+NO,CIN,Sun,Sun early,-10.42,-9.5,0.92,,🚑 QB,50,1.5,,backfill
+NYG,IND,Sun,Sun early,6.02,4.5,1.52,NYG -4.5,,50,1.5,,backfill
+NYJ,MIA,Sun,Sun early,-0.39,6.5,6.89,MIA +6.5,,50,1.5,,backfill
+ATL,MIN,Sun,Sun early,-5.23,-6.5,1.27,ATL +6.5,🚑 QB,50,1.5,,backfill
+TEN,JAX,Sun,Sun early,-15.36,-13.5,1.86,JAX -13.5,,50,1.5,,backfill
+BAL,HOU,Sun,Sun early,-9.23,-6.5,2.73,HOU -6.5,,50,1.5,,backfill
+NE,LAC,Sun,Sun late,4.95,3.0,1.95,NE -3.0,🚑 QB,50,1.5,,backfill
+WSH,ARI,Sun,Sun late,6.05,6.0,0.05,,🚑 QB,50,1.5,,backfill
+SEA,SF,Sun,Sun late,-3.41,1.5,4.91,SF +1.5,🚑 QB,50,1.5,,backfill
+LV,CLE,Sun,Sun night,-6.19,-6.5,0.31,,🚑 QB,50,1.5,,backfill
