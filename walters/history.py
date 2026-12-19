@@ -193,12 +193,99 @@ def overall(graded: list[dict]) -> dict:
                 breakeven=52.4)
 
 
+# --- was the row priced before kickoff? -----------------------------------
+# A row's Walters line is only a real prediction if it was computed from
+# ratings that did not yet know the result. Repair (Source=backfill) and any
+# save made after kickoff can fail that test: Sonny Moore updates after games,
+# so a line priced afterwards is a line priced with the score in hand.
+#
+#   pre         first saved before its own kickoff
+#   pinned      saved after kickoff, but priced off that week's ratings
+#               archive, which was committed before kickoff — same line
+#   after       priced after kickoff off ratings that may include the result
+#   unverified  no save time on record (an older save the audit hasn't seen)
+#
+# Only pre and pinned count toward the record.
+COUNTED = ("pre", "pinned")
+AUDIT_PATH = "audit/{season}_save_times.csv"
+
+
+def _ts(v):
+    """'2026-12-20T18:00Z' / '...:00Z' / '+00:00' -> aware datetime, or None."""
+    import datetime as _dt
+    if not v:
+        return None
+    try:
+        t = _dt.datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+        return t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+
+
+def parse_audit(text: str) -> dict:
+    """{(week, away, home): timing} from an audit CSV."""
+    import csv as _csv
+    import io as _io
+    out = {}
+    for r in _csv.DictReader(_io.StringIO(text or "")):
+        try:
+            out[(int(r["Week"]), r["Away"], r["Home"])] = r["Timing"]
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
+def load_audit(season: int, repo: str = "", branch: str = "main",
+               timeout: int = 15) -> dict:
+    """The one-time audit of saves made before rows carried their own save
+    time. Local checkout first, then the repo's raw URL. Empty if missing."""
+    from pathlib import Path
+    rel = AUDIT_PATH.format(season=season)
+    p = Path(__file__).resolve().parent.parent / rel
+    if p.is_file():
+        return parse_audit(p.read_text())
+    if repo:
+        try:
+            import requests
+            r = requests.get(f"https://raw.githubusercontent.com/{repo}/"
+                             f"{branch}/{rel}", timeout=timeout)
+            if r.ok:
+                return parse_audit(r.text)
+        except Exception:
+            pass
+    return {}
+
+
+def row_timing(row: dict, week: int, audit: dict | None = None) -> str:
+    """Timing verdict for one saved row. A row's own SavedAt/Kickoff stamps
+    win; then the audit; then Source=backfill is known-after."""
+    saved, kick = _ts(row.get("SavedAt")), _ts(row.get("Kickoff"))
+    if saved and kick:
+        return "pre" if saved < kick else "after"
+    t = (audit or {}).get((int(week), row.get("Away"), row.get("Home")))
+    if t:
+        return t
+    if (row.get("Source") or "").strip() == "backfill":
+        return "after"
+    return "unverified"
+
+
+def counted(rows: list[dict]) -> list[dict]:
+    """Rows priced before kickoff — the only ones the record should use."""
+    return [r for r in rows if r.get("timing") in COUNTED]
+
+
 def grade_snapshots(season: int, saved: list[tuple[int, str]],
                     qb_data: dict | None = None,
                     flag_games: bool = True,
-                    include_unbet: bool = False) -> list[dict]:
-    """Grade saved pre-kickoff boards against actual results. No look-ahead:
-    the picks are exactly what the model produced at save time.
+                    include_unbet: bool = False,
+                    audit: dict | None = None) -> list[dict]:
+    """Grade saved boards against actual results.
+
+    Every row carries `timing` (see row_timing). A saved board is only free
+    of look-ahead when it was priced before kickoff, and since week 4 of
+    2026 most rows were written by Repair after the games — so callers must
+    filter with counted() before treating anything as a record.
 
     include_unbet also returns games the board had no pick on (result "").
     Those carry no W/L but they DO carry a residual, and model accuracy is a
@@ -274,5 +361,6 @@ def grade_snapshots(season: int, saved: list[tuple[int, str]],
                 clean=("✓" if flag["clean"] is True
                        else ("⚠" if flag["clean"] is False else "?")),
                 note=flag["detail"],
+                timing=row_timing(row, wk, audit),
             ))
     return graded

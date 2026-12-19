@@ -79,6 +79,15 @@ def load_qb_data(season: int) -> dict:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+def load_audit(season: int) -> dict:
+    """Save-time audit for rows saved before rows carried their own stamp."""
+    try:
+        return hist.load_audit(season, st.secrets.get("github_repo", ""))
+    except Exception:
+        return {}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
 def load_depth_charts() -> dict:
     """All 32 depth charts, cached — 33 requests, so not every rerun."""
     try:
@@ -389,6 +398,9 @@ for _r in results:
         "Flags": " ".join(_flags),
         "Injuries": _r["injury_count"],
         "HFA": hfa,
+        # Saved with the row. History compares it with the save time to
+        # tell a real pre-kickoff prediction from one priced afterwards.
+        "Kickoff": _r.get("date_utc") or "",
     })
 df = pd.DataFrame(_rows)
 GH_TOKEN = st.secrets.get("github_token", "")
@@ -423,11 +435,16 @@ try:
     # and cover margin only make sense on games there was a bet on.
     rows_all = (hist.grade_snapshots(int(season), _saved_boards,
                                      load_qb_data(int(season)),
-                                     include_unbet=True)
+                                     include_unbet=True,
+                                     audit=load_audit(int(season)))
                 if _saved_boards else [])
 except Exception as e:
     rows_all, _saved_err = [], _saved_err or str(e)
 graded_all = [g for g in rows_all if g.get("result")]
+# The record: rows priced BEFORE kickoff only. Everything priced afterwards
+# used ratings that already knew the score — see hist.row_timing.
+rows_counted = hist.counted(rows_all)
+graded_counted = hist.counted(graded_all)
 
 
 def record_box(col, label, graded, sub=""):
@@ -470,12 +487,13 @@ with tab_best:
 
     if graded_all:
         r1, r2 = st.columns([1, 2])
-        record_box(r1, "Season record — Walters 5+ pt edge",
-                   hist.at_least(graded_all, 5.0), " picks graded")
-        r2.caption("Saved pre-kickoff boards only, graded against the closing "
-                   "number. Full breakdown by edge size is on the History "
-                   "tab — that's where a threshold gets earned rather than "
-                   "guessed.")
+        record_box(r1, "Walters 5+ pt edge — priced before kickoff",
+                   hist.at_least(graded_counted, 5.0), " picks graded")
+        r2.caption("Only games saved before kickoff count. Games added "
+                   "afterwards by Repair were priced off ratings that "
+                   "already knew the score, so they're kept out — the "
+                   "History tab shows them separately. **Save each slate "
+                   "before it kicks off** or it can't count.")
 
     f1, f2, f3, f4 = st.columns(4)
     min_edge = f1.slider("Min Walters edge (pts)", 0.0, 12.0, 4.0, 0.5,
@@ -747,7 +765,8 @@ with tab_w:
     c1.metric("Games", len(df))
     c2.metric("Edges ≥ 1 pt", int((df["Bet"] != "").sum()))
     c3.metric("QB-flagged", int(df["Flags"].str.contains("QB").sum()))
-    board_table(view, team_cols=("Away", "Home", "Bet"),
+    board_table(view.drop(columns=["Kickoff"], errors="ignore"),
+                team_cols=("Away", "Home", "Bet"),
                 signal_cols=("Bet",), dim_cols=("Day", "Flags"))
 
     st.subheader("Game detail")
@@ -818,7 +837,8 @@ with tab_w:
                        file_name=f"walters_{season}_wk{week}.csv",
                        mime="text/csv")
     st.caption("Saving to the repo lives on the **Best Bets** tab — one "
-               "button per slate, covering both the board and Formula picks.")
+               "button per slate. It saves the Walters board; Formula picks "
+               "are not saved.")
 
 # --- Tab 2: History & Edge Analysis -----------------------------------------
 with tab_hist:
@@ -828,53 +848,82 @@ with tab_hist:
         st.warning(f"Could not read saved boards: {_saved_err}")
 
     if saved:
-        st.success(f"Grading {len(saved)} saved board(s) — no look-ahead bias.")
+        n_cnt = sum(1 for r in rows_all if r.get("timing") in hist.COUNTED)
+        n_aft = sum(1 for r in rows_all if r.get("timing") == "after")
+        n_unv = sum(1 for r in rows_all if r.get("timing") == "unverified")
+        st.markdown(
+            f"Grading **{len(saved)}** saved boards: **{n_cnt}** games priced "
+            f"before kickoff (counted), **{n_aft}** priced after kickoff (not "
+            "counted)" + (f", **{n_unv}** with no save time on record (not "
+            "counted)" if n_unv else "") + ".")
         if graded_s:
             b1, b2 = st.columns(2)
-            o5 = record_box(b1, "Walters edge 5+ pts",
-                            hist.at_least(graded_s, 5.0), " picks")
-            o4 = record_box(b2, "Walters edge 4+ pts",
-                            hist.at_least(graded_s, 4.0), " picks")
+            o5 = record_box(b1, "Walters 5+ pts · before kickoff",
+                            hist.at_least(graded_counted, 5.0), " picks")
+            o4 = record_box(b2, "Walters 4+ pts · before kickoff",
+                            hist.at_least(graded_counted, 4.0), " picks")
             if max(o5["n"], o4["n"]) < 20:
                 st.caption("Small samples. At n under ~20 a record this size "
                            "is noise either way — breakeven is 52.4%, and it "
                            "takes hundreds of bets to separate a real edge "
                            "from a hot run.")
             st.markdown("")
-            o = hist.overall(graded_s)
+            o = hist.overall(graded_counted)
             c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Record (all games)",
+            c1.metric("Record (before kickoff)",
                       f"{o['W']}-{o['L']}" + (f"-{o['P']}" if o['P'] else ""))
             c2.metric("Win %", f"{o['win_pct']}%" if o['win_pct'] is not None else "—")
             c3.metric("Units (-110)", f"{o['units']:+.2f}")
             c4.metric("Breakeven", f"{o['breakeven']}%")
 
-            flagged = [g for g in graded_s if g.get("clean") == "⚠"]
+            oa = hist.overall([g for g in graded_s if g.get("timing") == "after"])
+            if oa["n"]:
+                st.warning(
+                    "**Not counted — priced after kickoff:** "
+                    f"{oa['W']}-{oa['L']}" + (f"-{oa['P']}" if oa['P'] else "")
+                    + (f" ({oa['win_pct']}%)" if oa['win_pct'] is not None else "")
+                    + f" on {oa['n']} picks. Repair added these once the games "
+                    "were over, pricing them off Sonny Moore ratings that "
+                    "already included the results. That inflates both the "
+                    "edge and the win rate, which is why this runs higher "
+                    "than the record above. The fix is saving each slate "
+                    "before it kicks off.")
+
+            flagged = [g for g in graded_counted if g.get("clean") == "⚠"]
             if flagged:
-                clean_only = [g for g in graded_s if g.get("clean") != "⚠"]
+                clean_only = [g for g in graded_counted if g.get("clean") != "⚠"]
                 oc = hist.overall(clean_only)
                 st.caption(
-                    f"{len(flagged)} game(s) flagged for a starting QB not "
-                    "finishing — the modelled team isn't the team that "
-                    "played. Clean-only record shown alongside; the all-games "
-                    "number above stays the headline.")
+                    f"{len(flagged)} counted game(s) flagged for a starting "
+                    "QB not finishing — the modelled team isn't the team "
+                    "that played. Shown alongside; the record above stays "
+                    "the headline.")
                 d1, d2, d3 = st.columns(3)
-                d1.metric("Record (clean only)",
+                d1.metric("Record (QB-clean)",
                           f"{oc['W']}-{oc['L']}" + (f"-{oc['P']}" if oc['P'] else ""))
-                d2.metric("Win % (clean)",
+                d2.metric("Win % (QB-clean)",
                           f"{oc['win_pct']}%" if oc['win_pct'] is not None else "—")
-                d3.metric("Units (clean)", f"{oc['units']:+.2f}")
+                d3.metric("Units (QB-clean)", f"{oc['units']:+.2f}")
 
-            # Stable key + a constant element tree: st.tabs remounts (and
-            # snaps back to tab 1) when the widget tree changes shape, which
-            # is why an unkeyed toggle bounced you out on its first click.
-            use_clean = st.checkbox("Edge buckets: clean games only",
-                                    value=False, key="edge_clean_only",
+            # Stable keys + a constant element tree: st.tabs remounts (and
+            # snaps back to tab 1) when the widget tree changes shape.
+            t1, t2 = st.columns(2)
+            incl_after = t1.checkbox(
+                "Include games priced after kickoff", value=False,
+                key="incl_after",
+                help="Off by default. Turning it on mixes in rows priced "
+                     "with the result already known — useful only to see "
+                     "how much they distort the picture.")
+            use_clean = t2.checkbox("QB-clean games only", value=False,
+                                    key="edge_clean_only",
                                     disabled=not flagged)
-            basis = [g for g in graded_s if g.get("clean") != "⚠"] if use_clean \
-                else graded_s
-            st.subheader("Win % by edge size"
-                         + (" (clean games)" if use_clean else ""))
+            pool = graded_s if incl_after else graded_counted
+            rows_pool = rows_all if incl_after else rows_counted
+            basis = [g for g in pool if g.get("clean") != "⚠"] if use_clean \
+                else pool
+            _sfx = (" — incl. after kickoff" if incl_after else "") \
+                + (" — QB-clean" if use_clean else "")
+            st.subheader("Win % by edge size" + _sfx)
             bs = pd.DataFrame(hist.bucket_stats(basis))
             board_table(bs, dim_cols=("bucket",))
             ch = bs.dropna(subset=["win_pct"]).set_index("bucket")
@@ -883,8 +932,7 @@ with tab_hist:
             st.bar_chart(ch["win_pct"] if len(ch)
                          else pd.Series(dtype="float64", name="win_pct"))
 
-            st.subheader("Cover margin by edge size"
-                         + (" (clean games)" if use_clean else ""))
+            st.subheader("Cover margin by edge size" + _sfx)
             st.caption("Points the bet won by: actual margin minus the line "
                        "you laid or took. Win rate counts a 10-point cover "
                        "and a half-point cover the same; this keeps the "
@@ -898,9 +946,10 @@ with tab_hist:
                          else pd.Series(dtype="float64", name="avg_cover"))
 
             # --- model accuracy: every saved game, bet or not -------------
-            st.subheader("Model error — all saved games")
-            me = hist.residual_stats(rows_all)
-            mk = hist.residual_stats(rows_all, "mkt_resid")
+            st.subheader("Model error — every saved game, bet or not"
+                         + (" — incl. after kickoff" if incl_after else ""))
+            me = hist.residual_stats(rows_pool)
+            mk = hist.residual_stats(rows_pool, "mkt_resid")
             e1, e2, e3, e4 = st.columns(4)
             e1.metric("Games", me["n"])
             e2.metric("Bias", f"{me['bias']:+.2f}" if me["bias"] is not None else "—",
@@ -925,13 +974,17 @@ with tab_hist:
                     "being more accurate overall. Bias near the market's "
                     "own bias is a league-season effect, not a flaw to "
                     "chase with the HFA slider.")
-            hb = pd.DataFrame(hist.residual_histogram(rows_all)).set_index("bin")
+            hb = pd.DataFrame(hist.residual_histogram(rows_pool)).set_index("bin")
             st.bar_chart(hb["n"])
             st.caption("Model error in 5-point bins, 0 = exact. A game "
                        "landing within a point of the prediction is a coin "
                        "on its edge at this spread, not proof of precision.")
 
             st.subheader("Graded picks")
+            st.caption("Every graded row, counted or not. timing: pre = saved "
+                       "before kickoff; pinned = saved after but priced off "
+                       "ratings archived before kickoff; after = priced with "
+                       "the result known (not counted).")
             board_table(pd.DataFrame(graded_s),
                         team_cols=("away", "home", "bet"),
                         signal_cols=("result",),

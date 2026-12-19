@@ -25,6 +25,14 @@ API = "https://api.github.com"
 DIR = "history"
 
 
+def _now_utc() -> str:
+    """Save time, stamped on every row as it is first written. History
+    compares it with the row's Kickoff to tell a pre-kickoff prediction from
+    one priced off ratings that already knew the result."""
+    import datetime as _dt
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
 def _headers(token: str) -> dict:
     return {
         "Authorization": f"Bearer {token}",
@@ -80,20 +88,28 @@ def save_incremental(repo: str, token: str, season: int, week: int,
         existing = list(_csv.DictReader(_io.StringIO(text)))
     have = {(r.get("Away", ""), r.get("Home", "")) for r in existing}
 
+    stamp = _now_utc()
     added = 0
     for row in rows:
         key = (str(row.get("Away", "")), str(row.get("Home", "")))
         if key in have:
             continue
-        existing.append({k: row.get(k, "") for k in fieldnames})
+        new = {k: row.get(k, "") for k in fieldnames}
+        new["SavedAt"] = stamp
+        existing.append(new)
         have.add(key)
         added += 1
     skipped = len(rows) - added
     if added == 0:
         return 0, skipped
 
+    # UNION of the file's existing columns and this board's. Writing only
+    # this board's columns used to drop anything a Repair had added (Source)
+    # from every row already in the file.
+    cols = list(dict.fromkeys(
+        [k for r in existing for k in r] + list(fieldnames) + ["SavedAt"]))
     buf = _io.StringIO()
-    w = _csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+    w = _csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
     w.writerows(existing)
 
@@ -254,6 +270,7 @@ def repair_week(repo: str, token: str, season: int, week: int,
                 continue
             row["Market (Home)"] = cl["home_spread"]
         row["Source"] = "backfill"
+        row["SavedAt"] = _now_utc()
         derive(row)
         existing.append(row)
         have[key] = row
@@ -262,8 +279,8 @@ def repair_week(repo: str, token: str, season: int, week: int,
     if not (counts["filled"] or counts["added"]):
         return counts
 
-    cols = list(dict.fromkeys(list(fieldnames) + ["Source"]
-                              + [k for r in existing for k in r]))
+    cols = list(dict.fromkeys([k for r in existing for k in r]
+                              + list(fieldnames) + ["Source", "SavedAt"]))
     buf = _io.StringIO()
     w = _csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     w.writeheader()
