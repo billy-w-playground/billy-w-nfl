@@ -16,6 +16,10 @@ from walters.datasources import (sonnymoore, odds as odds_api,
 from walters import history as hist
 from walters import snapshots as snap
 from walters import ratings as ratings_files
+from walters import injury_value as inj_val
+from walters import formula_log as flog
+from walters import asof, overlap
+from walters.datasources import openers as openers_api
 
 st.set_page_config(page_title="Walters NFL Model", page_icon="🏈", layout="wide")
 
@@ -96,6 +100,63 @@ def load_depth_charts() -> dict:
         return {}
 
 
+@st.cache_resource(ttl=3600, show_spinner=False)
+def load_injury_data(season: int) -> dict:
+    """nflverse injury reports, snap shares and QB stats. Read-only, so
+    cache_resource: no copy on every rerun. Raises on failure so that a bad
+    download is retried instead of being cached for an hour."""
+    return inj_val.load(season)
+
+
+def injury_data(season: int):
+    try:
+        return load_injury_data(season)
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_formula_weeks(season: int, weeks: tuple, finished: tuple):
+    """(rows, unreadable weeks, finished games with no opener) — past weeks'
+    final splits plus opening lines. Archived weeks come from the repo."""
+    rows, missing = flog.gather(season, list(weeks), splits_api.fetch,
+                                flog.load_local(season), set(finished))
+    if not rows:
+        raise RuntimeError("no splits")         # don't cache a total failure
+    no_open = flog.add_openers(rows, load_closing(season),
+                               openers_api.fetch_many)
+    for r in rows:
+        r["season"] = season
+    return rows, missing, no_open
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_backtest(season: int, weeks: tuple, hfa: float, factor_scale: float,
+                  sb_winner: str | None, sb_loser: str | None) -> list[dict]:
+    """Past weeks re-priced without hindsight. See walters/asof.py."""
+    res = asof.load_results(season)
+    out = hist.grade_weeks(season, list(weeks),
+                           lambda w: asof.ratings(res, season, w),
+                           load_closing(season), hfa, factor_scale,
+                           sb_winner, sb_loser)
+    if not out:
+        raise RuntimeError("nothing could be re-priced")
+    return out
+
+
+def played_weeks(season: int) -> tuple[tuple, tuple]:
+    """(weeks with any final score, weeks that are completely finished)."""
+    done: dict = {}
+    for (w, _, _), g in load_closing(season).items():
+        done.setdefault(w, []).append(g["home_score"] is not None)
+    return (tuple(sorted(w for w, d in done.items() if any(d))),
+            tuple(sorted(w for w, d in done.items() if all(d))))
+
+
+# (winner, loser) of the Super Bowl played just before that season.
+PAST_SB = {2024: ("KC", "SF"), 2025: ("PHI", "KC")}
+
+
 @st.cache_data(ttl=3600)
 def default_week(season: int) -> int:
     """Current NFL week from ESPN, so saves land under the right number."""
@@ -109,22 +170,6 @@ def default_week(season: int) -> int:
         return min(max(wk, 1), 18)
     except Exception:
         return 1
-
-
-def parse_adjustments(text: str) -> dict:
-    """'SEA:-7, NE:-2.5' -> {'SEA': -7.0, 'NE': -2.5}"""
-    out = {}
-    for chunk in (text or "").replace(";", ",").split(","):
-        if ":" not in chunk:
-            continue
-        team, _, val = chunk.partition(":")
-        from walters.teams import resolve as _res
-        abbr = _res(team.strip())
-        try:
-            out[abbr] = float(val)
-        except (TypeError, ValueError):
-            continue
-    return {k: v for k, v in out.items() if k}
 
 
 def board_table(df, team_cols=(), signal_cols=(), dim_cols=()):
@@ -176,17 +221,6 @@ with st.sidebar:
     factor_scale = BOOK_FACTOR_SCALE
 
     st.divider()
-    st.header("Injury adjustments")
-    inj_text = st.text_input(
-        "Points off, by team", "",
-        placeholder="SEA:-7, NE:-2.5",
-        help="Applied to that team's power rating. Walters' guide: a QB is "
-             "worth about a touchdown (the best more), top non-QBs 2.5-3, "
-             "and ~60% of players roughly zero. Not automated: ESPN's feed "
-             "doesn't say who is a starter, and Questionable players usually "
-             "play — so this stays your judgement call.")
-
-    st.divider()
     st.header("Super Bowl carryover")
     from walters.teams import TEAMS as _T
     _opts = ["(none)"] + sorted(_T)
@@ -232,9 +266,12 @@ if not run:
     sb_winner, sb_loser = _d["sb_winner"], _d["sb_loser"]
     st.caption(f"Showing saved run: {season} week {week}. "
                "Hit **Run model** to refresh.")
+    with st.container():
+        for _kind, _msg in _d.get("notes") or []:
+            getattr(st, _kind)(_msg)
 else:
     prog = st.progress(0, "Power ratings…")
-    warnings = []
+    warnings, notes = [], []
 
     gh_repo_cfg = st.secrets.get("github_repo", "")
     # A committed ratings file wins for that week; otherwise Sonny Moore.
@@ -244,8 +281,9 @@ else:
 
     sonny_r = None
     if file_r:
-        st.success(f"Ratings: {ratings_files.path_for(int(season), int(week))} "
-                   f"({len(file_r)} teams).")
+        notes.append(("success", "Ratings: "
+                      f"{ratings_files.path_for(int(season), int(week))} "
+                      f"({len(file_r)} teams)."))
     else:
         try:
             sonny_r = sonnymoore.fetch()
@@ -269,21 +307,6 @@ else:
             warnings.append("Injury fetch returned nothing — reports unavailable.")
     prog.progress(60, "Schedule, weather, scoring…")
 
-    # Archive the UNADJUSTED ratings: injury points are a per-run overlay,
-    # not part of a team's rating. Baking them in would double-count the
-    # moment the week is re-run or re-graded.
-    raw_ratings = dict(file_r or sonny_r or {})
-
-    adjustments = parse_adjustments(inj_text)
-    if adjustments:
-        for _src in (file_r, sonny_r):
-            if _src:
-                for _abbr, _delta in adjustments.items():
-                    if _abbr in _src:
-                        _src[_abbr] = _src[_abbr] + _delta
-        st.info("Injury adjustments applied: " +
-                ", ".join(f"{k} {v:+g}" for k, v in adjustments.items()))
-
     if not sonny_r and not file_r:
         for w in warnings:
             st.warning(w)
@@ -304,28 +327,39 @@ else:
     except Exception as e:
         st.error(f"Pipeline failed: {e}")
         st.stop()
+    prog.progress(85, "Injury adjustment…")
+    # Adds Edge (Inj) beside the raw edge; the raw numbers are not touched.
+    _priced = inj_val.annotate(results, injury_data(int(season)), int(week),
+                               load_depth_charts())
+    if results and not _priced:
+        warnings.append("Injury adjustment unavailable this run — Edge (Inj) "
+                        "is blank. The raw edges are unaffected.")
     prog.progress(100, "Done")
 
-    for w in warnings:
-        st.warning(w)
+    notes += [("warning", w) for w in warnings]
     unknown_venues = [r["venue"] for r in results
                       if r["neutral_site"] and not r.get("venue_recognized", True)]
     if unknown_venues:
-        st.warning("Unrecognized international venue(s) — travel factors "
-                   "skipped: " + ", ".join(sorted(set(unknown_venues))) +
-                   ". Add coordinates to INTL_VENUES in walters/teams.py.")
+        notes.append(("warning",
+                      "Unrecognized international venue(s) — travel factors "
+                      "skipped: " + ", ".join(sorted(set(unknown_venues))) +
+                      ". Add coordinates to INTL_VENUES in walters/teams.py."))
     if not results:
         st.info("No games found for that season/week.")
         st.stop()
 
-    ratings_used = raw_ratings
+    ratings_used = dict(file_r or sonny_r)
     had_file = bool(file_r)
     st.session_state["run_data"] = dict(
         results=results, sonny_r=sonny_r,
-        ratings_used=(file_r or sonny_r), had_file=bool(file_r),
+        ratings_used=ratings_used, had_file=bool(file_r),
         season=int(season), week=int(week),
         hfa=hfa, factor_scale=factor_scale,
-        sb_winner=sb_winner, sb_loser=sb_loser)
+        sb_winner=sb_winner, sb_loser=sb_loser, notes=notes)
+    # Draw the page from the saved run, as every later interaction will. If
+    # the first draw had a progress bar the rest don't, the page would change
+    # shape on the next tap and st.tabs would jump back to Best Bets.
+    st.rerun()
 
 def kickoff_et(date_utc: str | None) -> str:
     """'Sun 1:00 PM' in Eastern — the clock everything in the NFL runs on."""
@@ -366,13 +400,23 @@ def slate_of(day: str, hour: float | None) -> str:
     return "Sun night"
 
 
-def bet_str(r):
+def bet_str(r, key="bet_side"):
     """'SEA -3.0' — the actual ticket, not a model number."""
     m = r["market_home_spread"]
-    if not r["bet_side"] or m is None:
+    if not r.get(key) or m is None:
         return ""
-    line = m if r["bet_side"] == r["home"] else -m
-    return f"{r['bet_side']} {line:+.1f}"
+    line = m if r[key] == r["home"] else -m
+    return f"{r[key]} {line:+.1f}"
+
+
+def inj_edge(r):
+    """Size of the injury-adjusted edge, or None when it wasn't priced."""
+    e = r.get("edge_inj")
+    return None if e is None else round(abs(e), 2)
+
+
+# Saved with the board but not worth a column on screen.
+HIDDEN_COLS = ["Kickoff", "Open (Home)", "Total", "Open Total"]
 
 
 # The full board is built once, above the tabs, because both the Best Bets
@@ -395,12 +439,19 @@ for _r in results:
         "Market (Home)": _r["market_home_spread"],
         "Edge": (abs(_r["edge"]) if _r["edge"] is not None else None),
         "Bet": bet_str(_r),
+        "Walters (Inj)": _r.get("walters_inj"),
+        "Edge (Inj)": inj_edge(_r),
+        "Bet (Inj)": bet_str(_r, "bet_side_inj"),
         "Flags": " ".join(_flags),
         "Injuries": _r["injury_count"],
         "HFA": hfa,
         # Saved with the row. History compares it with the save time to
         # tell a real pre-kickoff prediction from one priced afterwards.
         "Kickoff": _r.get("date_utc") or "",
+        # What the live Formula screen was looking at when this was saved.
+        "Open (Home)": _r.get("open_home_spread"),
+        "Total": _r.get("market_total"),
+        "Open Total": _r.get("open_total"),
     })
 df = pd.DataFrame(_rows)
 GH_TOKEN = st.secrets.get("github_token", "")
@@ -440,6 +491,15 @@ try:
                 if _saved_boards else [])
 except Exception as e:
     rows_all, _saved_err = [], _saved_err or str(e)
+_inj_data = injury_data(int(season)) if rows_all else None
+
+
+def _inj_points(wk, away, home):
+    a = inj_val.home_adjustment(_inj_data, wk, away, home)
+    return None if a is None else a["points"]
+
+
+hist.add_injury(rows_all, _inj_points)
 graded_all = [g for g in rows_all if g.get("result")]
 # The record: rows priced BEFORE kickoff only. Everything priced afterwards
 # used ratings that already knew the score — see hist.row_timing.
@@ -473,8 +533,9 @@ def record_box(col, label, graded, sub=""):
     return o
 
 
-tab_best, tab_w, tab_hist = st.tabs(
-    ["⭐ Best Bets", "🏈 Walters Board", "📊 History & Edge Analysis"])
+tab_best, tab_w, tab_over, tab_hist, tab_form = st.tabs(
+    ["⭐ Best Bets", "🏈 Walters Board", "🎯 Overlap",
+     "📊 History & Edge Analysis", "📈 Formula Record"])
 
 # --- Tab 0: Best Bets --------------------------------------------------------
 with tab_best:
@@ -483,7 +544,7 @@ with tab_best:
                "movement. They share no inputs — agreement on a side is the "
                "strongest read, not a requirement. Open and Now are both "
                "ESPN/DraftKings numbers, so Move is real movement at one "
-               "book. A side whose line moved against it is excluded.")
+               "book.")
 
     if graded_all:
         r1, r2 = st.columns([1, 2])
@@ -511,6 +572,18 @@ with tab_best:
                               "board — a 1-pt gap is inside the rounding noise "
                               "of published percentages. Raise it if Formula "
                               "is showing you everything.")
+
+    max_against = st.select_slider(
+        "Formula: how far the line may move against the side",
+        options=[0.0, 0.5, 1.0, 2.0, 3.0, None], value=0.5,
+        key="bb_max_against",
+        format_func=lambda v: "any" if v is None else f"{v:g} pt",
+        help="Flat always counts. Half a point is noise: another book may "
+             "not have moved at all. ESPN's opener is often a number posted "
+             "weeks before the game, so this can drop good sides. Set it to "
+             "'any' to see them all.")
+    line_txt = ("any line move" if max_against is None else
+                f"line no more than {max_against:g} against")
 
     # A game that has kicked off is not a bet any more. This is separate
     # from "already saved" — it drops finished games even if never recorded.
@@ -572,6 +645,8 @@ with tab_best:
             "Away": r["away"], "Home": r["home"],
             "Slate": slate_of(r["game_day"], r.get("kickoff_et_hour")),
             "Bet": bet_str(r), "Edge": round(abs(r["edge"]), 1),
+            "Edge (Inj)": inj_edge(r),
+            "Bet (Inj)": bet_str(r, "bet_side_inj") or "no bet",
             "Walters": r["walters_home_line"], "Market": r["market_home_spread"],
             "Flags": ("🚑 " + "/".join(r.get("qb_flag_teams") or [])
                       if r["qb_flag"] else ""),
@@ -581,8 +656,26 @@ with tab_best:
         board_table(pd.DataFrame(sorted(w_rows, key=lambda x: -x["Edge"])),
                     team_cols=("Away", "Home", "Bet"), signal_cols=("Bet",),
                     dim_cols=("Saved", "Slate", "Flags"))
+        st.caption("Chosen on the raw Edge, as before. Edge (Inj) is the same "
+                   "game after pricing who's actually available. When it's "
+                   "much smaller, or Bet (Inj) differs, the raw edge is "
+                   "mostly an injury the market already knows about.")
     else:
         st.info("No games clear that edge.")
+    inj_only = [r for r in live
+                if r.get("edge_inj") is not None and r.get("bet_side_inj")
+                and abs(r["edge_inj"]) >= min_edge
+                and not (r["edge"] is not None and r["bet_side"]
+                         and abs(r["edge"]) >= min_edge)]
+    if inj_only:
+        st.markdown("**Clears it only after the injury adjustment**")
+        board_table(pd.DataFrame([{
+            "Away": r["away"], "Home": r["home"],
+            "Bet (Inj)": bet_str(r, "bet_side_inj"),
+            "Edge (Inj)": inj_edge(r),
+            "Edge": None if r["edge"] is None else round(abs(r["edge"]), 1),
+        } for r in sorted(inj_only, key=lambda x: -abs(x["edge_inj"]))]),
+            team_cols=("Away", "Home", "Bet (Inj)"))
 
     # ---- Formula screens (spreads and totals)
     sp_rows, ou_rows = [], []
@@ -602,10 +695,10 @@ with tab_best:
         ):
             sig = splits_api.formula_signal(bets, money, max_money, min_diff,
                                             max_bets, mv)
-            # Reject a line that moved AGAINST the side. Flat (0.0) passes.
-            # Both numbers are ESPN/DraftKings, so the comparison is
-            # same-book; mixing in a consensus "now" made phantom moves.
-            if sig and (mv is None or mv >= 0):
+            # Reject a line that moved too far against the side. Both numbers
+            # are ESPN/DraftKings, so the comparison is same-book; mixing in
+            # a consensus "now" made phantom moves.
+            if sig and flog.line_ok(mv, max_against):
                 sp_rows.append({
                     "Away": r["away"], "Home": r["home"],
                     "Market": "spread", "Side": side,
@@ -627,7 +720,7 @@ with tab_best:
         ):
             sig = splits_api.formula_signal(bets, money, max_money, min_diff,
                                             max_bets, mv)
-            if sig and (mv is None or mv >= 0):
+            if sig and flog.line_ok(mv, max_against):
                 ou_rows.append({
                     "Away": r["away"], "Home": r["home"],
                     "Market": "total", "Side": side,
@@ -639,7 +732,7 @@ with tab_best:
 
     st.subheader(f"📈 Formula — spreads (bets < {max_bets:g}%, "
                  f"money < {max_money:g}%, diff ≥ {min_diff:g}, "
-                 "line not moving against the side)")
+                 f"{line_txt})")
     if sp_rows:
         _sp = pd.DataFrame(sorted(sp_rows, key=lambda x: -x["Diff"]))
         board_table(_sp.drop(columns=["Market", "HomeSpread"]),
@@ -650,7 +743,7 @@ with tab_best:
 
     st.subheader(f"⬆️⬇️ Formula — totals (bets < {max_bets:g}%, "
                  f"money < {max_money:g}%, diff ≥ {min_diff:g}, "
-                 "line not moving against the side)")
+                 f"{line_txt})")
     if ou_rows:
         _ou = pd.DataFrame(sorted(ou_rows, key=lambda x: -x["Diff"]))
         board_table(_ou.drop(columns=["Market", "Total"]),
@@ -765,9 +858,15 @@ with tab_w:
     c1.metric("Games", len(df))
     c2.metric("Edges ≥ 1 pt", int((df["Bet"] != "").sum()))
     c3.metric("QB-flagged", int(df["Flags"].str.contains("QB").sum()))
-    board_table(view.drop(columns=["Kickoff"], errors="ignore"),
-                team_cols=("Away", "Home", "Bet"),
+    board_table(view.drop(columns=HIDDEN_COLS, errors="ignore"),
+                team_cols=("Away", "Home", "Bet", "Bet (Inj)"),
                 signal_cols=("Bet",), dim_cols=("Day", "Flags"))
+    st.caption("Edge is the model as it has always been. Edge (Inj) adds "
+               "points for the starting QB and every missing regular, from "
+               "the official report and snap counts. On 385 games it wasn't "
+               "fitted to, it cut the prediction error from 12.7 to 12.4 points "
+               "(closing line: 12.0). It did not beat the spread there, so "
+               "treat it as a check on the raw edge, not a better pick.")
 
     st.subheader("Game detail")
     for r in sorted(results, key=lambda x: -(abs(x["edge"]) if x["edge"] is not None else -1)):
@@ -781,55 +880,20 @@ with tab_w:
             if r["factors"]:
                 st.table(pd.DataFrame(r["factors"],
                                       columns=["Factor", "Units", "Credits"]))
+            if r.get("edge_inj") is not None:
+                st.markdown(
+                    f"**After injuries:** Walters {r['walters_inj']:+.1f}, "
+                    + (f"{bet_str(r, 'bet_side_inj')} with a "
+                       f"{abs(r['edge_inj']):.1f}-point edge"
+                       if r.get("bet_side_inj") else "no bet"))
+                for note in r.get("inj_notes") or []:
+                    st.caption(note)
             for side, plist in (("Home", r["injuries_home"]),
                                 ("Away", r["injuries_away"])):
                 if plist:
                     st.caption(f"{side} injuries: " + "; ".join(
                         f"{p['name']} ({p['position']}, {p['status']})"
                         for p in plist))
-
-    st.divider()
-    with st.expander("🚑 Injury suggestions (depth-chart aware)"):
-        st.caption("Only starters score. Suggested values follow Walters' "
-                   "guide — QB about a touchdown, top non-QBs 2-3, everyone "
-                   "else zero. Review, then paste into the sidebar box.")
-        charts = load_depth_charts()
-        if not charts:
-            st.info("Depth charts unavailable this run.")
-        else:
-            teams_playing = sorted({r["home"] for r in results} |
-                                   {r["away"] for r in results})
-            parts, rows = [], []
-            for tm in teams_playing:
-                inj_list = []
-                for r in results:
-                    if r["home"] == tm:
-                        inj_list = r["injuries_home"]
-                    elif r["away"] == tm:
-                        inj_list = r["injuries_away"]
-                    if inj_list:
-                        break
-                if not inj_list:
-                    continue
-                pts, detail = depth_api.suggest(inj_list, charts.get(tm, {}))
-                for d in detail:
-                    if d["points"] or d["depth"] == "starter":
-                        rows.append(dict(Team=tm, Player=d["name"],
-                                         Pos=d["pos"], Depth=d["depth"],
-                                         Status=d["status"], Pts=-d["points"]))
-                if pts:
-                    parts.append(f"{tm}:-{pts:g}")
-            if rows:
-                board_table(pd.DataFrame(rows), team_cols=("Team",),
-                            dim_cols=("Depth", "Status"))
-            else:
-                st.write("No starters listed on either injury report.")
-            if parts:
-                st.markdown("**Copy into the sidebar box:**")
-                st.code(", ".join(parts), language=None)
-                st.caption("Adjust or delete before applying — the app can't "
-                           "know a backup is unusually good, and Questionable "
-                           "players usually play.")
 
     st.divider()
     st.download_button("⬇ Download this board (CSV)",
@@ -888,6 +952,17 @@ with tab_hist:
                     "edge and the win rate, which is why this runs higher "
                     "than the record above. The fix is saving each slate "
                     "before it kicks off.")
+
+            st.subheader("Raw edge vs injury-adjusted")
+            board_table(pd.DataFrame(hist.compare_injury(rows_counted)),
+                        dim_cols=("Min edge",))
+            n_inj = sum(1 for g in rows_counted
+                        if g.get("edge_inj") is not None)
+            st.caption(f"Same {n_inj} games, priced before kickoff, graded "
+                       "both ways. Games without injury data (week 1) are "
+                       "left out of both columns. The adjustment uses only "
+                       "what was public before each kickoff. The sample is "
+                       "far too small to pick a winner yet.")
 
             flagged = [g for g in graded_counted if g.get("clean") == "⚠"]
             if flagged:
@@ -994,21 +1069,26 @@ with tab_hist:
             st.info("Saved boards found, but none of those games have "
                     "finished yet.")
         st.divider()
-        st.markdown("##### Backtest (current ratings — look-ahead bias)")
+        st.markdown("##### Backtest (no hindsight)")
 
-    st.caption("Re-runs the model for completed weeks and grades every pick "
-               "against the closing number from ESPN.")
+    st.caption("Re-prices every completed week and grades it against the "
+               "closing line. A week uses its archived ratings file if there "
+               "is one, otherwise ratings rebuilt from scores before that "
+               "week. Rebuilt weeks test this kind of model; they aren't the "
+               "picks the app showed you. The saved record above is.")
     if week <= 1:
         st.info("No completed weeks yet this season. Come back after Week 1 "
                 "and this fills in automatically.")
     else:
-        weeks = list(range(1, int(week)))
-        with st.spinner(f"Grading weeks 1–{weeks[-1]}…"):
-            graded = hist.grade_weeks(int(season), weeks, sonny_r, hfa,
-                                      factor_scale,
-                                      sb_winner.strip().upper() or None,
-                                      sb_loser.strip().upper() or None,
-                                      repo=st.secrets.get("github_repo", ""))
+        weeks = tuple(w for w in played_weeks(int(season))[0] if w <= int(week))
+        with st.spinner("Re-pricing past weeks…"):
+            try:
+                graded = [g for g in load_backtest(
+                    int(season), weeks, hfa, factor_scale,
+                    sb_winner.strip().upper() or None,
+                    sb_loser.strip().upper() or None) if g["result"]]
+            except Exception:
+                graded = []
         if not graded:
             st.info("No graded games yet.")
         else:
@@ -1032,13 +1112,6 @@ with tab_hist:
             st.subheader("Every graded pick")
             board_table(pd.DataFrame(graded), team_cols=("away", "home", "bet"),
                         signal_cols=("result",), dim_cols=("week", "score"))
-
-            st.warning(
-                "**Look-ahead bias:** ratings are fetched current, not as-of "
-                "each week, so Sonny Moore's numbers already reflect results "
-                "the model is being graded on. These figures flatter the "
-                "record — use the weekly CSV snapshots for an honest forward "
-                "test.")
 
     # ---- repair / backfill the saved record for this week
     st.divider()
@@ -1089,3 +1162,211 @@ with tab_hist:
                                "hasn't posted yet — rerun the repair later.")
             except Exception as e:
                 st.error(f"Repair failed: {e}")
+
+# --- Formula record and Overlap ----------------------------------------------
+# Last on purpose: the first load reads a season of pages, and everything above
+# is already on screen and usable by then. Cached for an hour afterwards.
+def season_formula(yr: int) -> dict:
+    """Formula inputs for one season, or an 'error' to show instead."""
+    weeks, finished = played_weeks(yr)
+    if not weeks:
+        return dict(error="No finished games with scores available yet.")
+    try:
+        rows, missing, no_open = load_formula_weeks(yr, weeks, finished)
+    except Exception:
+        return dict(error=f"Couldn't read past splits for {yr} this run.")
+    return dict(rows=rows, missing=missing, no_open=no_open, weeks=weeks,
+                finished=finished, closing=load_closing(yr))
+
+
+def season_walters(yr: int, weeks: tuple) -> list[dict]:
+    """Re-priced Walters rows for one season, raw and injury-adjusted."""
+    w, l = ((sb_winner.strip().upper() or None, sb_loser.strip().upper() or None)
+            if yr == int(season) else PAST_SB.get(yr, (None, None)))
+    try:
+        rows = load_backtest(yr, weeks, hfa, factor_scale, w, l)
+    except Exception:
+        return []
+    data = injury_data(yr)
+
+    def price(wk, away, home):
+        a = inj_val.home_adjustment(data, wk, away, home)
+        return None if a is None else a["points"]
+    return hist.add_injury(rows, price)
+
+
+def archive_button(f: dict, yr: int):
+    """Store a season's splits and openers in the repo: later loads are quick
+    and nothing is lost if the site stops serving old weeks."""
+    if not (GH_TOKEN and GH_REPO) or (
+            SAVE_PW and not st.session_state.get("save_unlocked")):
+        return
+    if st.button(f"💾 Archive {yr} splits and openers to GitHub",
+                 key=f"formula_archive_{yr}",
+                 help="Only finished weeks are saved."):
+        try:
+            keep = [r for r in f["rows"] if r["week"] in f["finished"]]
+            res = snap.save_text(
+                GH_REPO, GH_TOKEN, flog.path_for(yr), flog.to_csv(keep),
+                f"Formula splits archive {yr}: {len(keep)} games")
+            st.success("Archived." if res == "saved"
+                       else "Already up to date.")
+        except Exception as e:
+            st.error(f"Archive failed: {e}")
+
+
+with tab_form:
+    st.caption("Every side the Formula would have flagged this season, graded "
+               "against the closing number. It rebuilds itself from past "
+               "weeks, so nothing has to be logged by hand. It uses the "
+               "Formula sliders on the Best Bets tab: move those and this "
+               "re-grades.")
+    with st.spinner("Loading the season's splits and opening lines…"):
+        F = season_formula(int(season))
+    if F.get("error"):
+        st.info(F["error"])
+    else:
+        f_picks = flog.picks(F["rows"], F["closing"], max_against,
+                             max_bets, max_money, min_diff)
+        f_sp = [p for p in f_picks if p["market"] == "spread"]
+        f_ou = [p for p in f_picks if p["market"] == "total"]
+        k1, k2 = st.columns(2)
+        record_box(k1, "Formula spreads", f_sp, " sides")
+        record_box(k2, "Formula totals", f_ou, " sides")
+        st.caption(f"bets < {max_bets:g}%, money < {max_money:g}%, gap ≥ "
+                   f"{min_diff:g}, {line_txt}. Breakeven is 52.4%. If you "
+                   "move the sliders until this looks good, you've fitted the past, "
+                   "not found an edge: pick the rule first, then read it.")
+        n_bad = flog.unread(F["rows"])
+        st.caption(
+            f"{len(F['rows'])} games from {len(F['weeks']) - len(F['missing'])} "
+            "weeks, using the final percentages at kickoff."
+            + (f" Couldn't read week(s) {', '.join(map(str, F['missing']))}."
+               if F["missing"] else "")
+            + (f" {n_bad} game(s) have an incomplete split." if n_bad else "")
+            + (f" {F['no_open']} finished game(s) have no opening line, so "
+               "the line rule couldn't be checked on them."
+               if F["no_open"] else ""))
+
+        st.subheader("Does a bigger money gap win more?")
+        g1, g2 = st.columns(2)
+        with g1:
+            st.markdown("**Spreads**")
+            board_table(pd.DataFrame(flog.diff_table(f_sp)), dim_cols=("Gap",))
+        with g2:
+            st.markdown("**Totals**")
+            board_table(pd.DataFrame(flog.diff_table(f_ou)), dim_cols=("Gap",))
+
+        if f_picks:
+            st.subheader("Every graded side")
+            board_table(pd.DataFrame(sorted(
+                f_picks, key=lambda p: (-p["week"], -p["diff"])))
+                .drop(columns=["season", "mv"]),
+                team_cols=("away", "home", "side"), signal_cols=("result",),
+                dim_cols=("week", "market", "score", "move"))
+
+        archive_button(F, int(season))
+
+with tab_over:
+    st.caption("Games where the Formula and Walters landed on the same spread "
+               "side. Uses the Formula sliders on the Best Bets tab.")
+    o1, o2 = st.columns(2)
+    ov_kind = o1.radio("Walters edge", ["Raw", "Injury-adjusted"],
+                       key="ov_kind", horizontal=True)
+    ov_edge = o2.slider("Min Walters edge (pts)", 1.0, 8.0, 1.0, 0.5,
+                        key="ov_edge",
+                        help="1 point is the smallest edge the model bets.")
+    ov_last = o1.checkbox(f"Add the {int(season) - 1} season", value=False,
+                          key="ov_last",
+                          help="Roughly doubles the rebuilt sample. The first "
+                               "load takes a minute or so.")
+    if F.get("error"):
+        st.info(F["error"])
+    else:
+        inj_on = ov_kind == "Injury-adjusted"
+        with st.spinner("Matching the two methods…"):
+            packs = [(F, season_walters(int(season), F["weeks"]))]
+            if ov_last:
+                F0 = season_formula(int(season) - 1)
+                if F0.get("error"):
+                    st.info(F0["error"])
+                else:
+                    packs.append((F0, season_walters(int(season) - 1,
+                                                     F0["weeks"])))
+
+        def formula_sides(limit):
+            return [p for f, _ in packs for p in flog.picks(
+                f["rows"], f["closing"], limit, max_bets, max_money,
+                min_diff)]
+
+        f_any, f_rule = formula_sides(None), formula_sides(max_against)
+        rebuilt_rows = [g for _, w in packs for g in w]
+        rebuilt = overlap.join(f_any, rebuilt_rows, ov_edge, inj_on)
+        ruled = overlap.join(f_rule, rebuilt_rows, ov_edge, inj_on)
+        real = overlap.join(f_any, rows_counted, ov_edge, inj_on)
+        boards = overlap.join(f_any, rows_all, ov_edge, inj_on)
+
+        def agreed(rows):
+            return [r for r in rows if r["group"] == overlap.AGREE]
+
+        st.subheader("When both agree")
+        b1, b2 = st.columns(2)
+        record_box(b1, "No hindsight · any line move", agreed(rebuilt),
+                   " games")
+        record_box(b2, f"No hindsight · {line_txt}", agreed(ruled), " games")
+        st.markdown(f"**No hindsight, any line move:** "
+                    f"{overlap.verdict(rebuilt)}")
+        st.caption("Every week re-priced with ratings made only from earlier "
+                   "scores. Those run about two points a game away from Sonny "
+                   "Moore's, so this tests the idea, not your exact picks.")
+        if not rebuilt_rows:
+            st.warning("Couldn't re-price past weeks this run.")
+        b3, b4 = st.columns(2)
+        record_box(b3, "Your boards · saved before kickoff", agreed(real),
+                   " games")
+        record_box(b4, "Your boards · all, with hindsight", agreed(boards),
+                   " games")
+        st.caption("The right-hand box includes games priced after they were "
+                   "played, off ratings that already knew the score. It's "
+                   "what the app showed you, and it flatters the record. "
+                   "Don't bet off it.")
+
+        st.subheader("Is agreeing better than either one alone?")
+        board_table(pd.DataFrame(overlap.by_group(rebuilt)),
+                    dim_cols=("Group",))
+        st.caption("No hindsight, any line move. 'Opposite sides' is graded "
+                   "on the Formula side. Agreement only means something if "
+                   "its row beats both 'only' rows.")
+
+        st.subheader("Does line movement matter when they agree?")
+        board_table(pd.DataFrame(overlap.by_move(rebuilt)),
+                    dim_cols=("Line",))
+        st.caption("Measured from ESPN's opener, which is often posted weeks "
+                   "before the game. Expect big moves against: when a line "
+                   "runs away from a team, the model's edge on that team "
+                   "grows, so Walters tends to pick sides the line left "
+                   "behind.")
+
+        st.subheader("By Walters edge, when they agree")
+        board_table(pd.DataFrame(overlap.by_edge(rebuilt)),
+                    dim_cols=("Walters edge",))
+
+        for title, rows_ in (("no hindsight", rebuilt),
+                             ("your saved boards", boards)):
+            hit = sorted(agreed(rows_),
+                         key=lambda r: (-(r["season"] or 0), -r["week"]))
+            if hit:
+                st.subheader(f"Every agreement — {title}")
+                board_table(pd.DataFrame(hit).drop(columns=["group", "mv"]),
+                            team_cols=("away", "home", "formula", "walters"),
+                            signal_cols=("result",),
+                            dim_cols=("season", "week", "score", "move",
+                                      "priced"))
+        if boards:
+            st.caption("priced: pre or pinned = before kickoff; after = once "
+                       "the result was known; archived = that week's Sonny "
+                       "Moore file; rebuilt = ratings from earlier scores.")
+
+        if len(packs) > 1:
+            st.divider()
+            archive_button(packs[1][0], int(season) - 1)

@@ -199,6 +199,22 @@ def save_ratings(repo: str, token: str, season: int, week: int,
     return "created"
 
 
+def save_text(repo: str, token: str, path: str, text: str, message: str,
+              timeout: int = 20) -> str:
+    """Create or update one text file. Returns 'saved' | 'unchanged'."""
+    sha, old = get_existing(repo, token, path, timeout)
+    if old == text:
+        return "unchanged"
+    payload = {"message": message,
+               "content": base64.b64encode(text.encode()).decode()}
+    if sha:
+        payload["sha"] = sha
+    r = requests.put(f"{API}/repos/{repo}/contents/{path}",
+                     headers=_headers(token), json=payload, timeout=timeout)
+    r.raise_for_status()
+    return "saved"
+
+
 def _num(v):
     try:
         f = float(v)

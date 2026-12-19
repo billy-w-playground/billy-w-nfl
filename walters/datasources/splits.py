@@ -42,6 +42,49 @@ _SIDE = re.compile(r"\b([A-Z]{2,3}|Over|Under)\b\s*(?:\(([^)]+)\))?")
 _PCT = re.compile(r"(\d{1,3})%")
 
 
+# A leaf element holding a percentage, or nothing at all.
+_LEAF = re.compile(r"<(\w+)\b[^>]*>\s*(?:(\d{1,3})%)?\s*</\1>")
+
+
+def fill_blank_labels(html: str) -> str:
+    """Write in the percentages the site leaves off.
+
+    A bar under 10% is too narrow for its label, so the page prints 92% on
+    one side and NOTHING on the other. The block then has three numbers
+    instead of four and used to be skipped — which threw away exactly the
+    low-ticket sides the Formula looks for. Each pair sums to 100, so the
+    missing one is known; the empty element says which side it belongs to.
+    If a lone number has blanks on both sides (or neither), the side is
+    ambiguous and it is left alone rather than guessed.
+    """
+    leaves = list(_LEAF.finditer(html))
+
+    def touching(i, j):
+        return (0 <= i < len(leaves) and j < len(leaves)
+                and leaves[i].group(1) == leaves[j].group(1)
+                and not html[leaves[i].end():leaves[j].start()].strip())
+
+    fixes = {}
+    for i, m in enumerate(leaves):
+        if m.group(2) is None:
+            continue
+        before = touching(i - 1, i) and leaves[i - 1] or None
+        after = touching(i, i + 1) and leaves[i + 1] or None
+        if any(n is not None and n.group(2) is not None
+               for n in (before, after)):
+            continue                                  # already a full pair
+        blanks = [n for n in (before, after) if n is not None]
+        if len(blanks) == 1 and 90 < int(m.group(2)) <= 100:
+            fixes[blanks[0].start()] = (blanks[0], 100 - int(m.group(2)))
+    out, pos = [], 0
+    for start in sorted(fixes):
+        m, pct = fixes[start]
+        close = html.rindex("</", m.start(), m.end())
+        out += [html[pos:close], f"{pct}%"]
+        pos = close
+    return "".join(out) + html[pos:]
+
+
 def _strip(html: str) -> str:
     txt = _TAG.sub(" ", html)
     txt = (txt.replace("&nbsp;", " ").replace("&amp;", "&")
@@ -68,7 +111,7 @@ def _norm(tok: str) -> str | None:
 
 def parse(html: str) -> dict[tuple[str, str], dict]:
     """{(away, home): {spread/total bets% and money% ...}}"""
-    txt = _strip(html)
+    txt = _strip(fill_blank_labels(html))
     out: dict[tuple[str, str], dict] = {}
     # each block runs from a '% of Bets' label to the following '% of Money'
     for m in re.finditer(r"([^%]{0,120}?)% of Bets(.{0,220}?)% of Money",

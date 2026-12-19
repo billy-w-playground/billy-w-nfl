@@ -4,13 +4,11 @@ For any completed week, ESPN's scoreboard carries both the final score and
 the market spread, so the app can re-run the model and grade every pick
 against the number without storing anything.
 
-METHODOLOGICAL WARNING (surfaced in the UI too): power ratings are fetched
-CURRENT, not as-of that week. Sonny Moore's ratings for Week 6 already
-reflect Weeks 1-5 results, so grading past weeks with today's ratings gives
-the model information it would not have had — look-ahead bias that flatters
-the record. Treat backtested numbers as a sanity check on the FACTOR logic,
-not as proof of edge. An honest forward record needs a weekly snapshot of
-the board, which the Walters tab's download button produces.
+RATINGS: a past week is priced with that week's archived ratings file when
+there is one. Otherwise it uses ratings rebuilt from scores before that week
+(walters/asof.py), never today's, which already know the results. Rebuilt
+weeks test this KIND of model; they are not the picks the app showed. Only
+boards saved before kickoff are that.
 """
 from __future__ import annotations
 
@@ -32,45 +30,66 @@ def grade_pick(bet_side: str, home: str, away: str, market_home_spread: float,
     return "W" if result > 0 else "L"
 
 
-def grade_weeks(season: int, weeks: list[int], sonny: dict[str, float],
+def grade_weeks(season: int, weeks: list[int], rebuilt, closing: dict,
                 hfa: float, factor_scale: float,
-                sb_winner: str | None, sb_loser: str | None,
-                repo: str = "") -> list[dict]:
-    """Re-run and grade every completed game in the given weeks.
+                sb_winner: str | None, sb_loser: str | None) -> list[dict]:
+    """Re-price and grade every completed game in the given weeks.
 
-    If a week has a committed ratings file (ratings/<season>_wk<NN>.csv), it
-    is used for that week — those weeks are graded with the ratings the model
-    actually had, so they carry NO look-ahead bias."""
-    from .ratings import load_from_repo
+    rebuilt(week) -> ratings from games before that week. closing supplies
+    the market, because ESPN drops its odds once a game starts. Weather is
+    skipped, so lines can differ slightly from a live run."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .datasources import espn
+    from .ratings import load_local
+
+    need = sorted({w for wk in weeks for w in range(max(1, wk - 3), wk + 1)})
+
+    def get(w):
+        try:
+            return w, espn.fetch_week(season, w)
+        except Exception:
+            return w, None
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        sched = dict(ex.map(get, need))
+
+    def schedule(_season, w):
+        if sched.get(w) is None:
+            raise RuntimeError(f"week {w} schedule unavailable")
+        return sched[w]
 
     graded: list[dict] = []
     for wk in weeks:
-        file_r = load_from_repo(repo, season, wk) if repo else None
-        wk_sonny = None if file_r else sonny
-        if not file_r and not wk_sonny:
-            continue
+        file_r = load_local(season, wk)
+        lines = {(a, h): c for (w, a, h), c in closing.items() if w == wk}
         try:
-            results = run_week(season, wk, file_r, wk_sonny, odds_lookup=None,
+            results = run_week(season, wk, file_r,
+                               None if file_r else rebuilt(wk),
+                               odds_lookup=lines,
                                hfa=hfa, factor_scale=factor_scale,
                                sb_winner=sb_winner, sb_loser=sb_loser,
-                               fetch_weather=False, injuries={})
+                               fetch_weather=False, injuries={},
+                               fetch_schedule=schedule)
         except Exception:
             continue
         for r in results:
             if not r.get("completed_scores"):
                 continue
             hs, as_ = r["home_score"], r["away_score"]
-            res = grade_pick(r["bet_side"], r["home"], r["away"],
-                             r["market_home_spread"], hs, as_)
-            if res is None:
+            if r["market_home_spread"] is None:
                 continue
+            # Games with no bet are kept (result "") so the overlap knows
+            # which games Walters passed on.
             graded.append(dict(
-                week=wk, ratings="file" if file_r else "current",
+                season=season, week=wk,
+                ratings="archived" if file_r else "rebuilt",
                 away=r["away"], home=r["home"],
                 bet=r["bet_side"], edge=r["edge"],
                 walters=r["walters_home_line"],
-                market=r["market_home_spread"],
-                score=f"{as_}-{hs}", result=res,
+                market=r["market_home_spread"], actual=hs - as_,
+                score=f"{as_}-{hs}",
+                result=grade_pick(r["bet_side"], r["home"], r["away"],
+                                  r["market_home_spread"], hs, as_) or "",
             ))
     return graded
 
@@ -353,6 +372,7 @@ def grade_snapshots(season: int, saved: list[tuple[int, str]],
                                                         home, qb_data)
                 flag = flag_cache[ck]
             graded.append(dict(
+                season=int(season),
                 week=wk, away=away, home=home, bet=bet, edge=edge,
                 walters=row.get("Walters (Home)"), market=market,
                 score=f"{g['away_score']}-{g['home_score']}", result=res,
@@ -364,3 +384,50 @@ def grade_snapshots(season: int, saved: list[tuple[int, str]],
                 timing=row_timing(row, wk, audit),
             ))
     return graded
+
+
+def add_injury(rows: list[dict], price) -> list[dict]:
+    """Grade the injury-adjusted line beside the raw one, in place.
+
+    price(week, away, home) -> points to add to the home margin, or None.
+    Uses only what was public before that game's kickoff: earlier weeks'
+    snaps, the official report and the starting quarterback. Rows it cannot
+    price keep None and are left out of BOTH sides of the comparison."""
+    from .injury_value import adjusted
+    for g in rows:
+        g.update(inj_points=None, edge_inj=None, bet_inj="", result_inj="",
+                 cover_inj=None)
+        try:
+            pts = price(g["week"], g["away"], g["home"])
+            line = float(g["walters"])
+        except Exception:
+            continue
+        if pts is None or g.get("market") is None:
+            continue
+        a = adjusted(line, g["market"], pts, g["home"], g["away"])
+        cov = g["actual"] + g["market"]
+        g.update(inj_points=round(pts, 1), edge_inj=a["edge"],
+                 bet_inj=a["side"])
+        if a["side"]:
+            c = cov if a["side"] == g["home"] else -cov
+            g.update(cover_inj=round(c, 1),
+                     result_inj="P" if abs(c) < 1e-9 else ("W" if c > 0 else "L"))
+    return rows
+
+
+def compare_injury(rows: list[dict], cuts=(1.0, 3.0, 4.0, 5.0)) -> list[dict]:
+    """Raw and adjusted records at the same edge cutoffs, same games."""
+    pool = [g for g in rows if g.get("edge_inj") is not None]
+    out = []
+    for c in cuts:
+        raw = overall([g for g in pool if g.get("edge") is not None
+                       and abs(g["edge"]) >= c])
+        adj = overall([dict(result=g["result_inj"]) for g in pool
+                       if abs(g["edge_inj"]) >= c])
+
+        def rec(o):
+            return f"{o['W']}-{o['L']}" + (f"-{o['P']}" if o["P"] else "")
+        out.append({"Min edge": f"{c:g}+",
+                    "Raw": rec(raw), "Raw win %": raw["win_pct"],
+                    "Injury-adj": rec(adj), "Inj win %": adj["win_pct"]})
+    return out

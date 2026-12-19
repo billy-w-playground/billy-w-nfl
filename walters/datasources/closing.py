@@ -46,5 +46,6 @@ def closing_lines(season: int, timeout: int = 60
         out[(wk, _t(row["away_team"]), _t(row["home_team"]))] = dict(
             home_spread=(None if sl is None else -sl),
             total=f("total_line"),
-            home_score=f("home_score"), away_score=f("away_score"))
+            home_score=f("home_score"), away_score=f("away_score"),
+            espn_id=(row.get("espn") or "").strip())
     return out

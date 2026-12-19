@@ -76,14 +76,19 @@ def run_week(season: int, week: int,
              sb_winner: str | None = None,
              sb_loser: str | None = None,
              fetch_weather: bool = True,
-             injuries: dict | None = None) -> list[dict]:
-    """Fetch this week + prior 3 weeks of schedule, build contexts, score."""
+             injuries: dict | None = None,
+             fetch_schedule=None) -> list[dict]:
+    """Fetch this week + prior 3 weeks of schedule, build contexts, score.
+
+    fetch_schedule(season, week) replaces the ESPN call, so a season-long
+    backtest can reuse each week instead of downloading it four times."""
+    fetch_schedule = fetch_schedule or espn.fetch_week
     power = blend_power(massey, sonny)
     cats = categorize(power)
 
     history = {}
     for w in range(max(1, week - 3), week + 1):
-        history[w] = espn.fetch_week(season, w)
+        history[w] = fetch_schedule(season, w)
 
     results = []
     for g in history[week]:
