@@ -255,7 +255,7 @@ else:
 
     injuries = {}
     if use_injuries:
-        injuries = inj_api.fetch()
+        injuries = inj_api.fetch(depth_charts=load_depth_charts())
         if not injuries:
             warnings.append("Injury fetch returned nothing — reports unavailable.")
     prog.progress(60, "Schedule, weather, scoring…")
@@ -372,7 +372,9 @@ _rows = []
 for _r in results:
     _flags = []
     if _r["qb_flag"]:
-        _flags.append("🚑 QB")
+        # Keep the literal "QB" in the string — the Walters tab's
+        # high-confidence filter matches on it.
+        _flags.append("🚑 QB " + "/".join(_r.get("qb_flag_teams") or []))
     if _r["neutral_site"]:
         _flags.append("🌍 INTL")
         if not _r.get("venue_recognized", True):
@@ -416,11 +418,16 @@ if not _saved_boards and GH_TOKEN and GH_REPO:
     except Exception as e:
         _saved_err = str(e)
 try:
-    graded_all = (hist.grade_snapshots(int(season), _saved_boards,
-                                       load_qb_data(int(season)))
-                  if _saved_boards else [])
+    # include_unbet gives the full saved board, not just the picks. Model
+    # error is a property of the model, so it gets every game; the record
+    # and cover margin only make sense on games there was a bet on.
+    rows_all = (hist.grade_snapshots(int(season), _saved_boards,
+                                     load_qb_data(int(season)),
+                                     include_unbet=True)
+                if _saved_boards else [])
 except Exception as e:
-    graded_all, _saved_err = [], _saved_err or str(e)
+    rows_all, _saved_err = [], _saved_err or str(e)
+graded_all = [g for g in rows_all if g.get("result")]
 
 
 def record_box(col, label, graded, sub=""):
@@ -548,7 +555,8 @@ with tab_best:
             "Slate": slate_of(r["game_day"], r.get("kickoff_et_hour")),
             "Bet": bet_str(r), "Edge": round(abs(r["edge"]), 1),
             "Walters": r["walters_home_line"], "Market": r["market_home_spread"],
-            "Flags": ("🚑" if r["qb_flag"] else ""),
+            "Flags": ("🚑 " + "/".join(r.get("qb_flag_teams") or [])
+                      if r["qb_flag"] else ""),
         })
     st.subheader(f"🏈 Walters — edge ≥ {min_edge:g}")
     if w_rows:
@@ -748,7 +756,8 @@ with tab_w:
         if r["bet_side"]:
             label += f" → BET {r['bet_side']} ({r['edge']:+.1f})"
         if r["qb_flag"]:
-            label += "  🚑"
+            label += "  🚑 " + (r.get("qb_detail")
+                                or "/".join(r.get("qb_flag_teams") or []))
         with st.expander(label):
             if r["factors"]:
                 st.table(pd.DataFrame(r["factors"],
@@ -873,11 +882,61 @@ with tab_hist:
             # element count never changes between toggle states.
             st.bar_chart(ch["win_pct"] if len(ch)
                          else pd.Series(dtype="float64", name="win_pct"))
+
+            st.subheader("Cover margin by edge size"
+                         + (" (clean games)" if use_clean else ""))
+            st.caption("Points the bet won by: actual margin minus the line "
+                       "you laid or took. Win rate counts a 10-point cover "
+                       "and a half-point cover the same; this keeps the "
+                       "size, so the shape firms up on fewer games. Not "
+                       "independent evidence — if the model has any skill, "
+                       "cover rising with edge is close to arithmetic.")
+            cs = pd.DataFrame(hist.bucket_cover_stats(basis))
+            board_table(cs, dim_cols=("bucket",))
+            cch = cs.dropna(subset=["avg_cover"]).set_index("bucket")
+            st.bar_chart(cch["avg_cover"] if len(cch)
+                         else pd.Series(dtype="float64", name="avg_cover"))
+
+            # --- model accuracy: every saved game, bet or not -------------
+            st.subheader("Model error — all saved games")
+            me = hist.residual_stats(rows_all)
+            mk = hist.residual_stats(rows_all, "mkt_resid")
+            e1, e2, e3, e4 = st.columns(4)
+            e1.metric("Games", me["n"])
+            e2.metric("Bias", f"{me['bias']:+.2f}" if me["bias"] is not None else "—",
+                      help="Mean signed error. Positive = home teams beat the "
+                           "model on average. Near zero = no systematic lean.")
+            e3.metric("Avg miss", f"{me['mae']:.2f}" if me["mae"] is not None else "—",
+                      help="Typical distance from the true margin, in points.")
+            e4.metric("Error SD", f"{me['sd']:.2f}" if me["sd"] is not None else "—",
+                      help="The honest width of the model's uncertainty. This "
+                           "converges in dozens of games, not hundreds.")
+            if me["n"] and mk["n"]:
+                verdict = ("sharper than" if me["sd"] < mk["sd"] - 0.5
+                           else ("blunter than" if me["sd"] > mk["sd"] + 0.5
+                                 else "level with"))
+                st.caption(
+                    f"Closing line over the same {mk['n']} games: bias "
+                    f"{mk['bias']:+.2f}, avg miss {mk['mae']:.2f}, SD "
+                    f"{mk['sd']:.2f}. The model is **{verdict}** the market "
+                    "at predicting margins. Level with it is not failure — "
+                    "the close is hard to beat — but it does mean any ATS "
+                    "edge comes from *where* the two disagree, not from "
+                    "being more accurate overall. Bias near the market's "
+                    "own bias is a league-season effect, not a flaw to "
+                    "chase with the HFA slider.")
+            hb = pd.DataFrame(hist.residual_histogram(rows_all)).set_index("bin")
+            st.bar_chart(hb["n"])
+            st.caption("Model error in 5-point bins, 0 = exact. A game "
+                       "landing within a point of the prediction is a coin "
+                       "on its edge at this spread, not proof of precision.")
+
             st.subheader("Graded picks")
             board_table(pd.DataFrame(graded_s),
                         team_cols=("away", "home", "bet"),
                         signal_cols=("result",),
-                        dim_cols=("week", "score", "clean", "note"))
+                        dim_cols=("week", "score", "clean", "note",
+                                  "pred", "actual", "mkt_resid"))
         else:
             st.info("Saved boards found, but none of those games have "
                     "finished yet.")
