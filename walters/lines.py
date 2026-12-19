@@ -10,9 +10,11 @@ import csv
 import io
 from pathlib import Path
 
+from .datasources.splits import ML_PCTS
+
 PCTS = ("away_bets_pct", "home_bets_pct", "away_money_pct", "home_money_pct",
         "over_bets_pct", "under_bets_pct", "over_money_pct",
-        "under_money_pct")
+        "under_money_pct") + ML_PCTS
 FIELDS = ("At", "Week", "Away", "Home", "Kickoff", "Spread (Home)",
           "Total") + PCTS
 DIR = "lines"
@@ -46,14 +48,13 @@ def snapshot(games: list[dict], splits: dict, week: int, at: str) -> list[dict]:
 
 
 def append(text: str | None, rows: list[dict]) -> str:
+    """Rewrites the whole file, so a column added later lines up with rows
+    logged before it existed."""
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=FIELDS, extrasaction="ignore",
                        lineterminator="\n")
-    if text:
-        buf.write(text if text.endswith("\n") else text + "\n")
-    else:
-        w.writeheader()
-    w.writerows(rows)
+    w.writeheader()
+    w.writerows(list(csv.DictReader(io.StringIO(text or ""))) + rows)
     return buf.getvalue()
 
 

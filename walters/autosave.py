@@ -140,8 +140,36 @@ def log_lines(games: list[dict], season: int, week: int, repo: str,
     return True
 
 
+def archive_formula(season: int, repo: str, token: str, snap, fetch_splits,
+                    closing: dict, fetch_openers) -> int:
+    """Add finished weeks that aren't in formula/<season>_splits.csv yet:
+    spread, total and moneyline splits plus opening lines. Returns how many
+    weeks were added."""
+    from . import formula_log as flog
+    done: dict = {}
+    for (w, _, _), g in closing.items():
+        done.setdefault(w, []).append(g["home_score"] is not None)
+    finished = sorted(w for w, d in done.items() if all(d))
+    path = flog.path_for(season)
+    _, text = snap.get_existing(repo, token, path)
+    old = flog.from_csv(text)
+    have = {r["week"] for r in old}
+    if set(finished) <= have:
+        return 0
+    rows, missing = flog.gather(season, finished, fetch_splits, old, have)
+    no_open = flog.add_openers(rows, closing, fetch_openers)
+    new = {r["week"] for r in rows} - have
+    if new:
+        snap.save_text(repo, token, path, flog.to_csv(rows),
+                       f"Formula archive {season}: {len(rows)} games, "
+                       f"weeks {min(new)}-{max(new)} added")
+    log(f"archive {season}: {len(rows)} games, {len(new)} weeks added, "
+        f"{no_open} without openers, unreadable weeks {missing}")
+    return len(new)
+
+
 def run(repo: str, token: str, *, fetch_week, price, snap, fetch_splits,
-        start_week: int = 1, now=lambda: dt.datetime.now(UTC),
+        archive=None, start_week: int = 1, now=lambda: dt.datetime.now(UTC),
         sleep=time.sleep) -> int:
     """One wake-up. Returns the number of kickoffs missed."""
     season = season_of(now())
@@ -149,15 +177,21 @@ def run(repo: str, token: str, *, fetch_week, price, snap, fetch_splits,
     if not week:
         log("season's over")
         return 0
+    fresh = False
     try:
-        log_lines(games, season, week, repo, token, snap, fetch_splits, now,
-                  force=False)
+        fresh = log_lines(games, season, week, repo, token, snap,
+                          fetch_splits, now, force=False)
     except Exception as e:                  # never let this block a save
         log(f"lines not logged: {e}")
     groups = due(games, snap.saved_games(repo, token, season, week), now())
     if not groups:
         log(f"week {week}: nothing to save in the next "
             f"{LOOKAHEAD.seconds // 60} min")
+        if fresh and archive:               # once a day, when there's time
+            try:
+                archive(season)
+            except Exception as e:
+                log(f"archive failed: {e}")
         return 0
     missed = 0
     for group in groups:
@@ -175,13 +209,18 @@ def run(repo: str, token: str, *, fetch_week, price, snap, fetch_splits,
 def main() -> int:
     from . import snapshots
     from .board import price_week
-    from .datasources import espn, splits
+    from .datasources import closing, espn, openers, splits
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
+
+    def archive(yr):
+        return archive_formula(yr, repo, token, snapshots, splits.fetch,
+                               closing.closing_lines(yr), openers.fetch_many)
     for attempt in range(1, 5):
         try:
             missed = run(repo, token, fetch_week=espn.fetch_week,
                          price=price_week, snap=snapshots,
-                         fetch_splits=splits.fetch, start_week=current_week())
+                         fetch_splits=splits.fetch, archive=archive,
+                         start_week=current_week())
             break
         except Exception as e:      # one bad response shouldn't cost a slate
             log(f"attempt {attempt} failed: {type(e).__name__}: {e}")
@@ -191,6 +230,11 @@ def main() -> int:
     if os.environ.get("CHECK") == "1":
         # A test run also proves the parts a quiet day never reaches.
         season = season_of(dt.datetime.now(UTC))
+        for yr in (season, season - 1):
+            try:
+                archive(yr)
+            except Exception as e:
+                log(f"archive {yr} failed: {type(e).__name__}: {e}")
         wk, _ = active_week(season, espn.fetch_week, dt.datetime.now(UTC),
                             current_week())
         if wk:

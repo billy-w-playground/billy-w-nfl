@@ -20,14 +20,16 @@ import csv
 import io
 from pathlib import Path
 
-from .datasources.splits import formula_signal
+from .datasources.splits import (ML_BONUS, ML_CAUTION, ML_PCTS,
+                                 formula_signal, ml_mark, moneyline)
 
 PCTS = ("away_bets_pct", "home_bets_pct", "away_money_pct", "home_money_pct",
         "over_bets_pct", "under_bets_pct", "over_money_pct",
         "under_money_pct")
 LINES = ("open_home_spread", "close_home_spread", "open_total",
          "close_total")
-FIELDS = ("week", "away", "home", "home_spread", "total_line") + PCTS + LINES
+FIELDS = (("week", "away", "home", "home_spread", "total_line") + PCTS + LINES
+          + ML_PCTS)
 
 
 def path_for(season: int) -> str:
@@ -160,6 +162,7 @@ def picks(rows: list[dict], closing: dict, max_against: float | None = 0.5,
             if not sig or not line_ok(mv, max_against):
                 continue
             mv = 0.0 if mv == 0 else mv                  # no "-0.0"
+            mb, mm = moneyline(r, k) if market == "spread" else (None, None)
             out.append(dict(
                 season=r.get("season"),
                 week=r["week"], away=r["away"], home=r["home"],
@@ -167,6 +170,8 @@ def picks(rows: list[dict], closing: dict, max_against: float | None = 0.5,
                 bets=sig["bets_pct"], money=sig["money_pct"],
                 diff=sig["differential"],
                 move=("not checked" if mv is None else f"{mv:+.1f}"), mv=mv,
+                ml_bets=mb, ml_money=mm,
+                ml=ml_mark(mb, mm, max_money, min_diff, max_bets),
                 score=f"{as_:.0f}-{hs:.0f}", cover=round(cover, 1),
                 result="P" if abs(cover) < 1e-9 else ("W" if cover > 0
                                                       else "L")))
@@ -177,6 +182,25 @@ def unread(rows: list[dict]) -> int:
     """Games whose spread or total split is still incomplete."""
     return sum(1 for r in rows
                if any(r.get(k) is None for k in PCTS))
+
+
+def ml_table(spreads: list[dict]) -> list[dict]:
+    """Formula spread record by what the moneyline was doing."""
+    from .history import overall
+    known = [g for g in spreads if g.get("ml_money") is not None]
+    out = []
+    for label, rows in (
+            (f"{ML_BONUS} passes the Formula too",
+             [g for g in known if g["ml"] == ML_BONUS]),
+            ("Doesn't pass", [g for g in known if g["ml"] == ""]),
+            (f"{ML_CAUTION} most money on our side",
+             [g for g in known if g["ml"] == ML_CAUTION]),
+            ("No moneyline data",
+             [g for g in spreads if g.get("ml_money") is None])):
+        o = overall(rows)
+        out.append({"Moneyline": label, "n": o["n"], "W": o["W"],
+                    "L": o["L"], "P": o["P"], "win_pct": o["win_pct"]})
+    return out
 
 
 def diff_table(graded: list[dict]) -> list[dict]:

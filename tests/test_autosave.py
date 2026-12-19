@@ -168,6 +168,44 @@ def test_one_line_snapshot_a_day():
     assert (o["open_home_spread"], o["close_home_spread"]) == (-3.0, -4.5)
 
 
+def test_old_line_log_gains_the_moneyline_columns():
+    old = ("At,Week,Away,Home,Kickoff,Spread (Home),Total,away_bets_pct\n"
+           "2026-12-19T19:23Z,15,A,B,k,-3.0,44.5,60\n")
+    new = dict(dict.fromkeys(lines.FIELDS), At="2026-12-20T15:00Z", Week=15,
+               Away="A", Home="B", ml_home_bets_pct=7,
+               **{"Spread (Home)": -3.5})
+    import csv
+    import io
+    rows = list(csv.DictReader(io.StringIO(lines.append(old, [new]))))
+    assert rows[0]["away_bets_pct"] == "60" and rows[0]["At"].startswith("2026")
+    assert rows[1]["ml_home_bets_pct"] == "7" and rows[0]["ml_home_bets_pct"] == ""
+
+
+def test_archive_adds_only_new_finished_weeks():
+    c = Clock(KICK)
+    repo, calls = Repo(c), []
+
+    def g(score):
+        return dict(home_score=score, espn_id="1")
+    closing = {(1, "A", "B"): g(10.0), (2, "A", "B"): g(None)}
+
+    def fetch(_s, w):
+        calls.append(w)
+        return {("A", "B"): dict(away_bets_pct=60, ml_home_bets_pct=9)}
+
+    def openers(ids):
+        return {k: dict(open_home_spread=-1.0, close_home_spread=-2.0)
+                for k in ids}
+
+    def go_():
+        return a.archive_formula(2026, "r", "t", repo, fetch, closing, openers)
+    assert (go_(), go_(), calls) == (1, 0, [1])
+    closing[(2, "A", "B")] = g(20.0)
+    assert (go_(), calls) == (1, [1, 2])
+    text = repo.files["formula/2026_splits.csv"]
+    assert text.count("\n") == 3 and "-1.0,-2.0" in text
+
+
 def test_same_week_opener_replaces_espn():
     old = lines.load_local
     lines.load_local = lambda s, w: {("A", "B"): dict(open_home_spread=-3.0,

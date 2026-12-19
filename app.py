@@ -581,6 +581,8 @@ with week_box:
             # are ESPN/DraftKings, so the comparison is same-book; mixing in
             # a consensus "now" made phantom moves.
             if sig and flog.line_ok(mv, max_against):
+                ml_b, ml_m = splits_api.moneyline(
+                    s, "home" if side == r["home"] else "away")
                 sp_rows.append({
                     "Away": r["away"], "Home": r["home"],
                     "Market": "spread", "Side": side,
@@ -588,6 +590,9 @@ with week_box:
                     "Bets%": sig["bets_pct"], "Money%": sig["money_pct"],
                     "Diff": sig["differential"],
                     "Move": sig["line_move"] if sig["line_move"] is not None else "",
+                    "ML bets%": ml_b, "ML money%": ml_m,
+                    "ML": splits_api.ml_mark(ml_b, ml_m, max_money, min_diff,
+                                             max_bets),
                 })
         # totals
         mv_over = _move(r.get("market_total"), r.get("open_total"))
@@ -613,6 +618,7 @@ with week_box:
                 })
 
     f_side = {(x["Away"], x["Home"]): x["Side"] for x in sp_rows}
+    f_ml = {(x["Away"], x["Home"]): x["ML"] for x in sp_rows}
     wk_rows = []
     for r in live:
         priced = r.get("edge_inj") is not None
@@ -635,7 +641,7 @@ with week_box:
             "Raw": "" if raw is None else (
                 f"{r['bet_side']} " if r["bet_side"] and side
                 and r["bet_side"] != side else "") + f"{raw:.1f}",
-            "Formula": form,
+            "Formula": f"{form} {f_ml.get((r['away'], r['home']), '')}".strip(),
         })
     wk_rows.sort(key=lambda x: -x["_k"])
     if wk_rows:
@@ -644,7 +650,10 @@ with week_box:
                     dim_cols=("Raw",))
         st.caption(f"⭐ edge of {min_edge:g}+ · 🎯 the Formula is on the same "
                    "side · 🚑 a starting QB is in doubt. **Edge** is after "
-                   "injuries; **Raw** is the model before them."
+                   "injuries; **Raw** is the model before them. In the "
+                   "Formula column, 💰 means that team passes the Formula on "
+                   "the moneyline too, and ⚠️ means most of the moneyline "
+                   "money is already on it."
                    + (f" {dropped} finished game(s) hidden." if dropped else ""))
     else:
         st.info("Every game this week has kicked off.")
@@ -1144,26 +1153,6 @@ with tab_rec:
                   if not F.get("error") else [])
 
 
-def archive_button(f: dict, yr: int):
-    """Store a season's splits and openers in the repo: later loads are quick
-    and nothing is lost if the site stops serving old weeks."""
-    if not (GH_TOKEN and GH_REPO) or (
-            SAVE_PW and not st.session_state.get("save_unlocked")):
-        return
-    if st.button(f"💾 Archive {yr} splits and openers to GitHub",
-                 key=f"formula_archive_{yr}",
-                 help="Only finished weeks are saved."):
-        try:
-            keep = [r for r in f["rows"] if r["week"] in f["finished"]]
-            res = snap.save_text(
-                GH_REPO, GH_TOKEN, flog.path_for(yr), flog.to_csv(keep),
-                f"Formula splits archive {yr}: {len(keep)} games")
-            st.success("Archived." if res == "saved"
-                       else "Already up to date.")
-        except Exception as e:
-            st.error(f"Archive failed: {e}")
-
-
 with tab_form:
     st.caption("Every side the Formula would have flagged this season, graded "
                "against the closing number. It rebuilds itself from past "
@@ -1204,6 +1193,13 @@ with tab_form:
             st.markdown("**Totals**")
             board_table(pd.DataFrame(flog.diff_table(f_ou)), dim_cols=("Gap",))
 
+        st.subheader("Does the moneyline back it up?")
+        board_table(pd.DataFrame(flog.ml_table(f_sp)), dim_cols=("Moneyline",))
+        st.caption("Formula spread sides, split by the same team's moneyline. "
+                   "💰 it passes the same bets, money and gap settings there "
+                   "(moneyline movement is ignored). ⚠️ it already has at "
+                   "least half the moneyline money.")
+
         if f_picks:
             st.subheader("Every graded side")
             board_table(pd.DataFrame(sorted(
@@ -1211,8 +1207,6 @@ with tab_form:
                 .drop(columns=["season", "mv"]),
                 team_cols=("away", "home", "side"), signal_cols=("result",),
                 dim_cols=("week", "market", "score", "move"))
-
-        archive_button(F, int(season))
 
 with tab_over:
     st.caption("Games where the Formula and Walters landed on the same spread "
@@ -1309,10 +1303,6 @@ with tab_over:
                        "the result was known; archived = that week's Sonny "
                        "Moore file; rebuilt = ratings from earlier scores.")
 
-        if len(packs) > 1:
-            st.divider()
-            archive_button(packs[1][0], int(season) - 1)
-
 # --- Record ------------------------------------------------------------------
 def rec_txt(rows: list[dict]) -> str:
     o = hist.overall(rows)
@@ -1339,6 +1329,8 @@ def record_table(walters: list[dict], formula: list[dict]) -> pd.DataFrame:
     rows = [("Walters, every pick", won(False, 1), won(True, 1)),
             (f"Walters {c}", won(False, min_edge), won(True, min_edge)),
             ("Formula spreads", alone, alone),
+            (f"Formula {splits_api.ML_BONUS}", *[
+                [p for p in alone if p["ml"] == splits_api.ML_BONUS]] * 2),
             ("🎯 Both agree", both(False, 1), both(True, 1)),
             (f"🎯 Both, Walters {c}", both(False, min_edge),
              both(True, min_edge))]

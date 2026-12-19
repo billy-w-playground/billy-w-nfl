@@ -61,6 +61,41 @@ def test_unreadable_game_keeps_its_totals_to_itself():
     assert out[("SEA", "PHI")].get("away_bets_pct") is None
 
 
+def test_moneyline_block_is_read_per_team():
+    page = ("<h3>SEA GB</h3>"       # stray capitals before the label
+            + _card("SEA", "PHI", ("96%", "&nbsp;"), ("86%", "14%"))
+            + _card("SEA (-11.5)", "PHI (+11.5)", ("88%", "12%"),
+                    ("92%", "&nbsp;")))
+    g = splits.parse(page)[("SEA", "PHI")]
+    assert splits.moneyline(g, "home") == (4, 14)
+    assert splits.moneyline(g, "away") == (96, 86)
+    assert (g["home_bets_pct"], g["home_money_pct"]) == (12, 8)
+
+
+def test_moneyline_marks():
+    assert splits.ml_mark(4, 14) == splits.ML_BONUS
+    assert splits.ml_mark(12, 14) == splits.ML_BONUS      # same 1-pt gap rule
+    assert splits.ml_mark(12, 12) == ""
+    assert splits.ml_mark(30, 42) == ""                   # too much money
+    assert splits.ml_mark(12, 14, min_diff=5) == ""       # follows the sliders
+    assert splits.ml_mark(20, 80) == splits.ML_CAUTION   # money already here
+    assert splits.ml_mark(61, 80) == splits.ML_CAUTION
+    assert splits.ml_mark(None, 40) == ""
+
+
+def test_moneyline_reaches_the_graded_side_and_survives_the_archive():
+    closing = {(10, "BUF", "NYJ"): dict(home_spread=8.5, total=50.5,
+                                        home_score=12.0, away_score=31.0)}
+    r = flog.from_csv(flog.to_csv([_split(ml_home_bets_pct=2,
+                                          ml_home_money_pct=12,
+                                          ml_away_bets_pct=98,
+                                          ml_away_money_pct=88)]))
+    p = flog.picks(r, closing)
+    assert (p[0]["side"], p[0]["ml_bets"], p[0]["ml_money"], p[0]["ml"]) == \
+        ("NYJ", 2, 12, splits.ML_BONUS)
+    assert [t["n"] for t in flog.ml_table(p)] == [1, 0, 0, 0]
+
+
 def test_full_labels_and_ambiguous_blanks_are_untouched():
     full = _card("KC (-3)", "ATL (+3)", ("79%", "21%"), ("62%", "38%"))
     assert splits.fill_blank_labels(full) == full

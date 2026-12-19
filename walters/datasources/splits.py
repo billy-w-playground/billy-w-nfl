@@ -130,7 +130,9 @@ def parse(html: str) -> dict[tuple[str, str], dict]:
     for m in re.finditer(r"([^%]{0,120}?)% of Bets(.{0,220}?)% of Money",
                          txt, re.S):
         head, body = m.group(1), m.group(2)
-        sides = _SIDE.findall(head + " " + body)
+        # The two labels sit either side of "% of Bets": the last one before
+        # it and the first one after.
+        sides = _SIDE.findall(head)[-1:] + _SIDE.findall(body)[:1]
         pcts = [int(p) for p in _PCT.findall(body)]
         if len(sides) < 2:
             continue
@@ -186,6 +188,34 @@ def fetch(season: int | None = None, week: int | None = None,
           timeout: int = 25) -> dict[tuple[str, str], dict]:
     slug = week_slug(season, week) if (season and week) else None
     return parse(fetch_raw(slug, timeout))
+
+
+# --- moneyline ---------------------------------------------------------------
+ML_PCTS = ("ml_away_bets_pct", "ml_home_bets_pct", "ml_away_money_pct",
+           "ml_home_money_pct")
+ML_BONUS, ML_CAUTION = "💰", "⚠️"
+
+
+def moneyline(rec: dict, side: str) -> tuple:
+    """(bets%, money%) on 'away' or 'home' to win outright."""
+    return rec.get(f"ml_{side}_bets_pct"), rec.get(f"ml_{side}_money_pct")
+
+
+def ml_mark(bets: float | None, money: float | None, max_money: float = 40.0,
+            min_diff: float = 1.0, max_bets: float = 40.0) -> str:
+    """Does the moneyline repeat what the spread is doing?
+
+    💰  the same team passes the same Formula test on the moneyline: few
+        tickets, a minority of the money, but more money than tickets. Line
+        movement is ignored here; only the splits count.
+    ⚠️  most of the moneyline money is already on that team, the opposite of
+        what the spread is showing.
+    """
+    if bets is None or money is None:
+        return ""
+    if formula_signal(bets, money, max_money, min_diff, max_bets):
+        return ML_BONUS
+    return ML_CAUTION if money >= 50 else ""
 
 
 # --- the Formula ------------------------------------------------------------
