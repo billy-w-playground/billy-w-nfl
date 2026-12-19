@@ -36,6 +36,31 @@ def test_small_side_first():
     assert (g["away_money_pct"], g["home_money_pct"]) == (16, 84)
 
 
+def test_every_way_a_blank_bar_can_be_written():
+    # SEA@PHI, week 15: 88/12 on bets, 92 and a blank on money.
+    for blank in ("", " ", "&nbsp;", "&#160;", "\u00a0", "<!-- -->",
+                  "<!---->\n", "<span></span>", "<i> </i>"):
+        page = _card("SEA (-11.5)", "PHI (+11.5)", ("88%", "12%"),
+                     ("92%", blank))
+        g = splits.parse(page)[("SEA", "PHI")]
+        assert (g["away_money_pct"], g["home_money_pct"]) == (92, 8), blank
+        assert (g["away_bets_pct"], g["home_bets_pct"]) == (88, 12), blank
+
+
+def test_unreadable_game_keeps_its_totals_to_itself():
+    page = (_card("KC (-3)", "ATL (+3)", ("79%", "21%"), ("62%", "38%"))
+            + _card("Over (o47.5)", "Under (u47.5)", ("59%", "41%"),
+                    ("70%", "30%"))
+            + _card("SEA (-11.5)", "PHI (+11.5)", ("88%", "12%"), ("92%",))
+            + _card("Over (o39.5)", "Under (u39.5)", ("82%", "18%"),
+                    ("81%", "19%")))
+    out = splits.parse(page)
+    assert out[("KC", "ATL")]["over_bets_pct"] == 59
+    assert out[("KC", "ATL")]["total_line"] == 47.5
+    assert out[("SEA", "PHI")]["over_bets_pct"] == 82
+    assert out[("SEA", "PHI")].get("away_bets_pct") is None
+
+
 def test_full_labels_and_ambiguous_blanks_are_untouched():
     full = _card("KC (-3)", "ATL (+3)", ("79%", "21%"), ("62%", "38%"))
     assert splits.fill_blank_labels(full) == full

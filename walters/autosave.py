@@ -194,6 +194,9 @@ def main() -> int:
         wk, _ = active_week(season, espn.fetch_week, dt.datetime.now(UTC),
                             current_week())
         if wk:
+            log_lines(espn.fetch_week(season, wk), season, wk, repo, token,
+                      snapshots, splits.fetch, lambda: dt.datetime.now(UTC),
+                      force=True)
             res, ratings, _ = price_week(season, wk, repo)
             log(f"check: week {wk} priced {len(res)} games, "
                 f"{len(ratings)} ratings, "

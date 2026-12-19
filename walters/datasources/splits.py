@@ -42,8 +42,15 @@ _SIDE = re.compile(r"\b([A-Z]{2,3}|Over|Under)\b\s*(?:\(([^)]+)\))?")
 _PCT = re.compile(r"(\d{1,3})%")
 
 
-# A leaf element holding a percentage, or nothing at all.
-_LEAF = re.compile(r"<(\w+)\b[^>]*>\s*(?:(\d{1,3})%)?\s*</\1>")
+# What a blank bar can contain: spaces written any way, comments, or an empty
+# element inside it. Guessing "nothing at all" missed the live page.
+_PAD = (r"(?:\s|&nbsp;|&#160;|&#xa0;|&#8203;|<!--.*?-->"
+        r"|<(?:i|b|em|small|span|div)\b[^>]*>(?:\s|&nbsp;)*"
+        r"</(?:i|b|em|small|span|div)>|<br\s*/?>)*")
+_GAP = re.compile(r"(?:\s|&nbsp;|&#160;|<!--.*?-->)*", re.S)
+# An element holding a percentage, or nothing readable.
+_LEAF = re.compile(r"<(\w+)\b[^>]*>" + _PAD + r"(?:(\d{1,3})\s*%)?" + _PAD
+                   + r"</\1>", re.S)
 
 
 def fill_blank_labels(html: str) -> str:
@@ -62,7 +69,7 @@ def fill_blank_labels(html: str) -> str:
     def touching(i, j):
         return (0 <= i < len(leaves) and j < len(leaves)
                 and leaves[i].group(1) == leaves[j].group(1)
-                and not html[leaves[i].end():leaves[j].start()].strip())
+                and _GAP.fullmatch(html, leaves[i].end(), leaves[j].start()))
 
     fixes = {}
     for i, m in enumerate(leaves):
@@ -111,30 +118,44 @@ def _norm(tok: str) -> str | None:
 
 def parse(html: str) -> dict[tuple[str, str], dict]:
     """{(away, home): {spread/total bets% and money% ...}}"""
-    txt = _strip(fill_blank_labels(html))
+    # Only the stretch between the two labels holds bars; scanning the whole
+    # page the same way takes seconds.
+    html = re.sub(r"(% of Bets)(.{0,4000}?)(% of Money)",
+                  lambda m: m.group(1) + fill_blank_labels(m.group(2))
+                  + m.group(3), html, flags=re.S)
+    txt = _strip(html)
     out: dict[tuple[str, str], dict] = {}
+    current = None          # the game the last team block belonged to
     # each block runs from a '% of Bets' label to the following '% of Money'
     for m in re.finditer(r"([^%]{0,120}?)% of Bets(.{0,220}?)% of Money",
                          txt, re.S):
         head, body = m.group(1), m.group(2)
         sides = _SIDE.findall(head + " " + body)
         pcts = [int(p) for p in _PCT.findall(body)]
-        if len(sides) < 2 or len(pcts) < 4:
+        if len(sides) < 2:
             continue
         (a_tok, a_line), (h_tok, h_line) = sides[0], sides[1]
+        totals = a_tok in ("Over", "Under") or h_tok in ("Over", "Under")
+        if not totals:
+            # Move on to this game even if its numbers can't be read.
+            # Otherwise its totals would land on the game before it.
+            a_, h_ = _norm(a_tok), _norm(h_tok)
+            current = (a_, h_) if a_ and h_ else None
+            if current:
+                out.setdefault(current, dict(away=a_, home=h_))
+        if len(pcts) < 4:
+            continue
         a_bets, h_bets, a_money, h_money = pcts[0], pcts[1], pcts[2], pcts[3]
 
-        if a_tok in ("Over", "Under") or h_tok in ("Over", "Under"):
-            # totals block: attach to the most recent game seen
-            if not out:
+        if totals:
+            if not current:
                 continue
-            key = list(out)[-1]
+            key = current
             try:
                 total = float(str(a_line or h_line).lstrip("ou"))
             except (TypeError, ValueError):
                 total = None
-            out[key].update(over_bets_pct=a_bets, over_money_pct=h_bets and a_money,
-                            total_line=total)
+            out[key]["total_line"] = total
             out[key]["over_bets_pct"] = a_bets
             out[key]["under_bets_pct"] = h_bets
             out[key]["over_money_pct"] = a_money

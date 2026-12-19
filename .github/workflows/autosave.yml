@@ -10,7 +10,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [".github/workflows/autosave.yml", "walters/autosave.py"]
+    paths:
+      - .github/workflows/autosave.yml
+      - walters/autosave.py
+      - walters/datasources/splits.py
 
 permissions:
   contents: write
