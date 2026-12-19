@@ -150,6 +150,14 @@ def run_week(season: int, week: int,
             kickoff_et_hour=g.get("kickoff_et_hour"),
             home_score=g["home_score"], away_score=g["away_score"],
             qb_flag=bool(inj_h.get("qb_flag") or inj_a.get("qb_flag")),
+            # WHICH side is in doubt. The flag is game-level, so without this
+            # a 🚑 on an away team's QB reads as the home team's problem.
+            qb_flag_teams=[t for t, b in ((g["home"], inj_h), (g["away"], inj_a))
+                           if b.get("qb_flag")],
+            qb_detail="; ".join(
+                f"{t}: {b['qb_detail']}"
+                for t, b in ((g["home"], inj_h), (g["away"], inj_a))
+                if b.get("qb_detail")),
             injury_count=int(inj_h.get("count", 0)) + int(inj_a.get("count", 0)),
             injuries_home=inj_h.get("players", []),
             injuries_away=inj_a.get("players", []),
