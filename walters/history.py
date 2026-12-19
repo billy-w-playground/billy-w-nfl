@@ -95,7 +95,7 @@ def grade_weeks(season: int, weeks: list[int], rebuilt, closing: dict,
 
 
 # Split at 4 and 5 because those are the thresholds actually in use on the
-# Best Bets screen — the buckets should answer "what does my cutoff buy me".
+# This Week screen — the buckets should answer "what does my cutoff buy me".
 EDGE_BUCKETS = [(1, 2), (2, 3), (3, 4), (4, 5), (5, 8), (8, 99)]
 
 

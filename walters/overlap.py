@@ -37,7 +37,7 @@ def join(formula: list[dict], walters: list[dict], min_edge: float = 1.0,
     for g in walters:
         p = f.get(_key(g))
         side, edge, res = _walters(g, injured)
-        on = bool(side) and edge >= min_edge and res in ("W", "L", "P")
+        on = bool(side) and round(edge, 1) >= min_edge and res in ("W", "L", "P")
         if not p and not on:
             continue
         if p and on:

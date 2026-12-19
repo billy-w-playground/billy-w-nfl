@@ -1,0 +1,207 @@
+"""Save every game about 15 minutes before it kicks off, with nobody watching.
+
+Run by .github/workflows/autosave.yml:  python -m walters.autosave
+
+GitHub's scheduler is not punctual. A job set for 12:45 can start at 1:10 or
+not at all, and a save after kickoff doesn't count. So nothing here depends on
+WHEN the job starts: it wakes twice an hour, looks over three hours ahead, and
+if a game is coming it waits inside the job until 15 minutes before kickoff.
+Each kickoff gets six or so chances, and the first to save wins.
+
+A game already saved (by hand, or by an earlier run) is never touched.
+"""
+from __future__ import annotations
+import datetime as dt
+import os
+import sys
+import time
+
+LEAD = dt.timedelta(minutes=15)         # save this long before kickoff
+LOOKAHEAD = dt.timedelta(minutes=200)   # how far ahead a run takes charge
+STOP = dt.timedelta(seconds=45)         # too close to kickoff to start a save
+RETRY_SECONDS = 45
+UTC = dt.timezone.utc
+
+
+def log(msg: str) -> None:
+    print(f"{dt.datetime.now(UTC):%H:%M:%SZ}  {msg}", flush=True)
+
+
+def season_of(now: dt.datetime) -> int:
+    return now.year if now.month >= 8 else now.year - 1
+
+
+def kick(g: dict) -> dt.datetime:
+    return dt.datetime.fromisoformat(g["date_utc"])
+
+
+def active_week(season: int, fetch_week, now: dt.datetime,
+                start: int = 1) -> tuple[int, list[dict]]:
+    """First week with a game still to come, and its games."""
+    for wk in range(max(1, start), 19):
+        games = fetch_week(season, wk)
+        if any(kick(g) > now for g in games):
+            return wk, games
+    return 0, []
+
+
+def current_week() -> int:
+    """ESPN's own week number: a starting point that saves 15 requests."""
+    import requests
+    from .datasources.espn import BASE
+    try:
+        j = requests.get(BASE, timeout=20).json()
+        if int(j["season"]["type"]) != 2:
+            return 1
+        return int(j["week"]["number"])
+    except Exception:
+        return 1
+
+
+def due(games: list[dict], saved: set, now: dt.datetime) -> list[list[dict]]:
+    """Unsaved games kicking off within reach of this run, by kickoff."""
+    by: dict = {}
+    for g in games:
+        if now + STOP < kick(g) <= now + LOOKAHEAD \
+                and (g["away"], g["home"]) not in saved:
+            by.setdefault(kick(g), []).append(g)
+    return [by[k] for k in sorted(by)]
+
+
+def save_group(group: list[dict], season: int, week: int, repo: str,
+               token: str, price, snap, now, sleep) -> int:
+    """Wait for the moment, then price and save one kickoff's games. Keeps
+    trying until just before kickoff. Returns how many were saved."""
+    from .board import DEFAULT_HFA, board_rows
+    at = kick(group[0])
+    names = ", ".join(f"{g['away']}@{g['home']}" for g in group)
+    wait = (at - LEAD - now()).total_seconds()
+    if wait > 0:
+        log(f"{names}: waiting {wait / 60:.0f} min")
+        sleep(wait)
+    want = {(g["away"], g["home"]) for g in group}
+    while now() < at - STOP:
+        try:
+            results, ratings, had_file = price(season, week, repo)
+            rows = [r for r in board_rows(results, DEFAULT_HFA)
+                    if (r["Away"], r["Home"]) in want]
+            blank = [r for r in rows if r["Market (Home)"] is None]
+            last_try = now() + dt.timedelta(minutes=3) >= at
+            if len(rows) < len(want) or (blank and not last_try):
+                raise RuntimeError("a game is missing its line")
+            if now() >= at - STOP:      # pricing ran long: don't save late
+                break
+            for r in rows:
+                r["Source"] = "auto"
+            added, _ = snap.save_incremental(repo, token, season, week, rows,
+                                             list(rows[0]))
+            log(f"{names}: saved {added}")
+            if not had_file:
+                try:
+                    log("ratings: " + snap.save_ratings(
+                        repo, token, season, week, ratings))
+                except Exception as e:
+                    log(f"ratings not archived: {e}")
+            return added
+        except Exception as e:
+            log(f"{names}: {type(e).__name__}: {e}")
+            sleep(RETRY_SECONDS)
+    log(f"{names}: MISSED")
+    return -1
+
+
+def log_lines(games: list[dict], season: int, week: int, repo: str,
+              token: str, snap, fetch_splits, now, force: bool) -> bool:
+    """Add a line snapshot if today (Eastern) doesn't have one yet."""
+    from zoneinfo import ZoneInfo
+    from . import lines
+    et = ZoneInfo("America/New_York")
+    path = lines.path_for(season, week)
+    _, text = snap.get_existing(repo, token, path)
+    last = lines.last_at(text)
+    if last and not force:
+        when = dt.datetime.fromisoformat(last.replace("Z", "+00:00"))
+        if when.astimezone(et).date() == now().astimezone(et).date():
+            return False
+    try:
+        splits = fetch_splits(season, week)
+    except Exception as e:
+        log(f"splits unavailable: {e}")
+        splits = {}
+    rows = lines.snapshot(games, splits, week, f"{now():%Y-%m-%dT%H:%MZ}")
+    if not any(r["Spread (Home)"] is not None for r in rows):
+        log("no lines posted yet")
+        return False
+    snap.save_text(repo, token, path, lines.append(text, rows),
+                   f"Lines {season} wk{week}: {len(rows)} games, "
+                   f"{sum(1 for r in rows if r['home_bets_pct'] is not None)}"
+                   " with splits")
+    log(f"lines: {len(rows)} games logged, {len(splits)} with splits")
+    return True
+
+
+def run(repo: str, token: str, *, fetch_week, price, snap, fetch_splits,
+        start_week: int = 1, now=lambda: dt.datetime.now(UTC),
+        sleep=time.sleep) -> int:
+    """One wake-up. Returns the number of kickoffs missed."""
+    season = season_of(now())
+    week, games = active_week(season, fetch_week, now(), start_week)
+    if not week:
+        log("season's over")
+        return 0
+    try:
+        log_lines(games, season, week, repo, token, snap, fetch_splits, now,
+                  force=False)
+    except Exception as e:                  # never let this block a save
+        log(f"lines not logged: {e}")
+    groups = due(games, snap.saved_games(repo, token, season, week), now())
+    if not groups:
+        log(f"week {week}: nothing to save in the next "
+            f"{LOOKAHEAD.seconds // 60} min")
+        return 0
+    missed = 0
+    for group in groups:
+        n = save_group(group, season, week, repo, token, price, snap, now,
+                       sleep)
+        missed += n < 0
+        try:    # the splits as they stood just before this kickoff
+            log_lines(fetch_week(season, week), season, week, repo, token,
+                      snap, fetch_splits, now, force=True)
+        except Exception as e:
+            log(f"lines not logged: {e}")
+    return missed
+
+
+def main() -> int:
+    from . import snapshots
+    from .board import price_week
+    from .datasources import espn, splits
+    repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
+    for attempt in range(1, 5):
+        try:
+            missed = run(repo, token, fetch_week=espn.fetch_week,
+                         price=price_week, snap=snapshots,
+                         fetch_splits=splits.fetch, start_week=current_week())
+            break
+        except Exception as e:      # one bad response shouldn't cost a slate
+            log(f"attempt {attempt} failed: {type(e).__name__}: {e}")
+            if attempt == 4:
+                raise
+            time.sleep(60)
+    if os.environ.get("CHECK") == "1":
+        # A test run also proves the parts a quiet day never reaches.
+        season = season_of(dt.datetime.now(UTC))
+        wk, _ = active_week(season, espn.fetch_week, dt.datetime.now(UTC),
+                            current_week())
+        if wk:
+            res, ratings, _ = price_week(season, wk, repo)
+            log(f"check: week {wk} priced {len(res)} games, "
+                f"{len(ratings)} ratings, "
+                f"{sum(r['market_home_spread'] is not None for r in res)} "
+                f"lines, {sum(r['edge_inj'] is not None for r in res)} "
+                "injury-adjusted")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
