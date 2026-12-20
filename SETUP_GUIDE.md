@@ -1,80 +1,65 @@
-# Fresh Deploy: formula-nfl (Mac, no experience assumed)
+# Setup guide: billy-w-nfl
 
-## 1. Create the repo
-github.com -> "+" -> New repository -> name: **formula-nfl** -> Public ->
-**Add README: OFF** -> Create repository.
+No coding experience assumed. Sections 1-4 are for using the app. Sections 5-7
+are for setting it up from scratch on a Mac.
 
-## 2. Prepare the files
-Unzip walters_app.zip. In Finder, open the walters_app folder and press
-**Cmd+Shift+Period** to reveal the hidden .streamlit folder.
+## 1. Each week
+1. Open the app and hit **Run model**. The season and week fill in by
+   themselves.
+2. Read the table on **This Week**. It's sorted by the Raw edge.
 
-## 3. Upload
-On the empty repo page click "uploading an existing file". Drag these SIX
-items as WHOLE icons (do not open them, do not Cmd+A inside them):
-app.py, requirements.txt, README.md, SETUP_GUIDE.md, and the folders
-**walters** and **tests**. Before committing, confirm the file list shows
-paths WITH slashes (walters/scoring.py, walters/datasources/espn.py). If
-everything is bare filenames, the drag flattened — remove and re-drag the
-folders. Commit.
+That's all. Saving, injuries, ratings, lines, splits and grading are automatic.
 
-## 4. The hidden theme folder
-macOS won't drag hidden folders into a browser. Instead: Add file ->
-Create new file -> type the name **.streamlit/config.toml** (the slash
-creates the folder) -> paste:
+| Happens by itself | Where it comes from |
+|---|---|
+| Schedule, scores and lines | ESPN |
+| Power ratings | Sonny Moore, or that week's ratings file (section 3) |
+| Injury reports, snap counts, QB stats | nflverse |
+| Bets% and money% | scoresandodds.com |
+| Kickoff weather | Open-Meteo |
+| Saving each game about 15 minutes before kickoff | A GitHub Actions job |
+| Grading past weeks | ESPN scores, nflverse closing lines |
 
-    [theme]
-    base = "dark"
-    backgroundColor = "#000000"
-    secondaryBackgroundColor = "#0d0d0d"
-    textColor = "#00e63c"
-    primaryColor = "#ffbf00"
+**Injuries: there is nothing to type in.** The app reads the official reports
+and works out the points itself, for quarterbacks and everyone else. The result
+is the **Injury** column beside **Raw**. Raw never changes. The README explains
+how the points are set.
 
-Commit.
+- A blank Injury column means the data didn't load, or it's week 1. It doesn't
+  mean nobody is hurt. Raw still works.
+- The "Fetch injury reports (ESPN)" checkbox only controls the 🚑 flag and the
+  injury lists under Game detail. The Injury column doesn't use it.
+- The app doesn't read the inactives list that comes out before kickoff. For a
+  Questionable player, check that yourself.
 
-## 5. Deploy
-share.streamlit.io -> Create app -> repo: <your-username>/formula-nfl ->
-branch main -> main file path **app.py** -> Deploy. Two minutes later you
-have a URL that works on your phone. Every GitHub edit auto-redeploys;
-if the app ever looks stale after an edit: Manage app -> Reboot.
+**Did it save?** The line under the table says how many games are saved and when
+the next save is due, and warns you if a game kicked off without one. To lock in
+a number early, use **Save by hand**. The first save of a game always wins, so
+the job won't replace it.
 
-## 6. Weekly run
-Set Season + Week -> Run model. Sonny Moore is the ratings source
-(auto-fetched). SEA/NE Super Bowl carryover is pre-set for 2026 — change
-the dropdowns next season. Optional: The Odds API key for sharper market
-lines. Formula tabs light up automatically once OddsCrowd's API starts
-sending bets/money splits.
+**Missed a game?** Details -> History & repair -> Repair. It fills the gap, but
+a game priced after kickoff doesn't count toward your record.
 
-## 7. Auto-saving weekly boards (one-time setup)
+## 2. Settings
+On This Week, under ⚙️ Settings. None of these are proven, so pick a rule first
+and then read the record. Moving sliders until the record looks good only fits
+the past.
 
-Backtests re-run the model with CURRENT ratings, which flatters the record.
-Boards saved before kickoff don't. To let the app save them into your repo:
+| Setting | Starts at | What it does |
+|---|---|---|
+| Edge that counts as a play | 4 | How big a Raw edge needs to be for a ⭐ |
+| Max bets % | 40 | The Formula side must have fewer bets than this |
+| Max money % | 40 | It must also have less of the money than this |
+| Money minus bets | 1 | It must have this much more money than bets |
+| Line move against the side | any | How far the line may have moved away from it |
 
-1. **Make a token**: github.com -> Settings -> Developer settings ->
-   Personal access tokens -> **Fine-grained tokens** -> Generate new token.
-   Repository access: only `formula-nfl`. Permissions: Repository
-   permissions -> **Contents: Read and write**. Generate, copy the token.
-2. **Add it to the app**: share.streamlit.io -> your app -> Settings ->
-   **Secrets**, paste these two lines and save:
+Home field (1.5 points) and the Super Bowl teams are in the left sidebar.
+Changing them there affects your run, including anything you save by hand. The
+auto-save job always uses the defaults in `walters/board.py`.
 
-       github_token = "github_pat_...your token..."
-       github_repo  = "billy-w-playground/formula-nfl"
-
-3. Rerun. The Walters tab now shows a slate picker and a **Save to repo**
-   button. Boards land in `history/2026_wk01.csv` and the History tab grades
-   them automatically once games finish.
-
-**Saving across a week.** A week's games kick off on different days, so save
-each slate before it plays: Tuesday save the Thursday game, Sunday morning
-save the Sunday slate, Sunday night save the Monday game. The slate picker
-defaults to whatever is still unsaved, saved games show a ✓ on the board, and
-a checkbox hides them. Merging is per game and the FIRST snapshot always
-wins — a rerun after results are known can never overwrite a real
-prediction.
-
-## 8. Using a different power rating for a given week
-
-Sonny Moore is automatic, but he may still be serving last season's numbers
-early on. To use your own ratings for a specific week:
+## 3. Using a different power rating for a week
+Sonny Moore is automatic, but his page can still show last season's numbers
+until after week 1. To use your own ratings for a week:
 
 1. Get the file. Massey: masseyratings.com/nfl/ratings -> **More -> Export**.
    Or build a two-column CSV yourself:
@@ -85,68 +70,73 @@ early on. To use your own ratings for a specific week:
 
 2. In the repo: **Add file -> Create new file**, name it exactly
    `ratings/2026_wk01.csv` (typing the slash creates the folder), paste the
-   file contents, Commit. Use `_wk02`, `_wk03`, ... for later weeks.
-3. Rerun. The app confirms "Ratings: ratings/2026_wk01.csv (32 teams)".
+   file contents, Commit. Use `_wk02`, `_wk03` and so on for later weeks.
+3. Run the model again. It confirms
+   "Ratings: ratings/2026_wk01.csv (32 teams)".
 
-There is no toggle: a week with a committed file uses that file, every other
-week uses Sonny Moore automatically. The file is read from the repo checkout,
-so no secrets or tokens are involved.
+There is no switch: a week with a file uses the file, and every other week uses
+Sonny Moore. Ratings must be in points, so a 3-point gap means a 3-point
+spread. Only the gaps between teams matter.
 
-Ratings must be point-spread-equivalent — a 3-point gap means a 3-point
-spread. Absolute scale doesn't matter; the app re-centres every source on the
-league mean, so only the gaps between teams count.
+**You'll see these files appear by themselves.** The first save of each week
+also stores the ratings it used. Every game that week is then priced off the
+same numbers, and the week is always graded with the ratings the model really
+had.
 
-**Why the repo and not an upload:** the History tab re-runs past weeks. A
-committed file means that week is always re-graded with the ratings the model
-actually had, so weeks with a file carry no look-ahead bias.
+## 4. Before each new season
+1. **Turn auto-save back on.** GitHub switches off scheduled jobs in a public
+   repo after 60 days with no activity, and the offseason is longer than that.
+   In the repo: **Actions -> Auto-save**, and press **Enable workflow** if it's
+   there. Then **Run workflow** to test it.
+2. **Change the Super Bowl teams.** In `walters/board.py`, set `SB_WINNER` and
+   `SB_LOSER`. In `app.py`, add the old pair to `PAST_SB` so last season's
+   replay keeps using the right teams.
+3. **Add a week 1 ratings file** (section 3).
 
-## 9. What happens automatically, and what doesn't
+## 5. Starting from scratch: the files
+Skip this if the app is already running.
 
-**Automatic every run:** schedule, scores and market lines (ESPN), kickoff
-weather (Open-Meteo), injury reports (ESPN), power ratings (Sonny Moore, or
-that week's committed file), all factor scoring, edge ranking, and the
-grading of past weeks.
+1. In the existing repo, press **Code -> Download ZIP** and unzip it.
+2. github.com -> "+" -> New repository -> name it **billy-w-nfl** -> Public ->
+   **Add README: OFF** -> Create repository.
+3. On the empty repo page click "uploading an existing file". Drag in
+   everything you can see in the unzipped folder, as WHOLE icons. Don't open
+   the folders.
+4. Before committing, check that the list shows paths WITH slashes, like
+   `walters/scoring.py`. If they're all bare filenames, remove them and drag the
+   folders again. Commit.
+5. Two files live in hidden folders, which a Mac won't show or drag by default.
+   For each one: **Add file -> Create new file**, type the full name (the slash
+   creates the folder), paste the contents from the old repo, Commit.
+   - `.streamlit/config.toml` is the black and green theme.
+   - `.github/workflows/autosave.yml` is the auto-save job. Without it, nothing
+     saves by itself.
 
-**Your four clicks a week:** open the app, hit Run, pick the slate, hit Save
-— before each slate kicks off (Thu, Sun, Mon). The week number auto-detects
-from the schedule, so you rarely touch it.
+## 6. Starting from scratch: the app
+share.streamlit.io -> Create app -> repo: `<your-username>/billy-w-nfl` ->
+branch main -> main file path **app.py** -> Deploy. A couple of minutes later
+you have a link that works on your phone.
 
-**Ratings archiving.** The first save of a week also writes
-`ratings/<season>_wk<NN>.csv` with the ratings that week was priced on, and
-never overwrites it. Consequences worth knowing:
-  * Every slate you save that week prices off the same numbers.
-  * The History tab re-grades that week with the ratings the model actually
-    had — no look-ahead bias.
-  * Week 1 already has your Massey file, so nothing is archived over it;
-    Week 1 keeps grading with Massey and Week 2 onward with archived Sonny
-    Moore.
-  * It needs the GitHub token from §7. Without it, no board saves and no
-    ratings archive.
+Every change on GitHub updates the app by itself. If it looks old after a
+change: **Manage app -> Reboot**.
 
-**Injuries are not automated, on purpose.** ESPN's feed gives position and
-status but not depth-chart rank, so a third-string QB listed Out would
-wrongly cost a team 7 points, and "Questionable" players usually play. The
-board flags QB injuries; you enter the points in the sidebar
-("SEA:-7, NE:-2.5"), which adjusts those teams' power ratings for that run.
-Walters' own guide: a QB is worth about a touchdown, top non-QBs 2.5-3,
-about 60% of players roughly zero.
+## 7. Starting from scratch: saving
+The auto-save job needs no setup beyond the file in section 5. GitHub gives it
+its own access.
 
-**Not automated at all:** the app only runs when you open it. Fully hands-off
-weekly runs would need a scheduled job (GitHub Actions) that runs the model
-and commits the board on a timer — a separate build if you ever want it.
+Saving by hand, the repair button and the save status need a token:
 
-## 10. Best Bets thresholds
+1. **Make a token**: github.com -> Settings -> Developer settings ->
+   Personal access tokens -> **Fine-grained tokens** -> Generate new token.
+   Repository access: only `billy-w-nfl`. Repository permissions ->
+   **Contents: Read and write**. Generate it and copy it.
+2. **Add it to the app**: share.streamlit.io -> your app -> Settings ->
+   **Secrets**. Paste these lines and save:
 
-Three sliders, none of them proven:
+       github_token = "github_pat_...your token..."
+       github_repo  = "<your-username>/billy-w-nfl"
 
-* **Min Walters edge** — how far the model must sit from the market. Default
-  3.0 is a guess. The History tab's edge buckets exist to replace it with a
-  number that has evidence behind it.
-* **Max money %** — the qualifying side must hold LESS than this share of the
-  handle, i.e. still be the unpopular side.
-* **Min money − bets differential** — but it must hold more money than
-  tickets by this margin, i.e. fewer and larger bets.
+3. Optional: add `save_password = "..."` so that only people with the password
+   can save by hand.
 
-Line movement comes from ESPN's own opening line, so reverse line movement
-is reported (RLM ✓) without depending on the splits scrape. If scoresandodds
-breaks, the Formula screens empty out and the Walters screen is unaffected.
+Never put the token in a file in the repo. The repo is public.
