@@ -8,6 +8,7 @@ from walters import asof, overlap  # noqa: E402
 from walters import formula_log as flog  # noqa: E402
 from walters import history as hist  # noqa: E402
 from walters import injury_value as iv  # noqa: E402
+from walters.board import edge_cells  # noqa: E402
 from walters.datasources import openers, splits  # noqa: E402
 
 
@@ -152,6 +153,33 @@ def test_adjusted_uses_home_line_convention():
     # Home favoured by 6 here, market -3.5; losing 5 points flips the side.
     a = iv.adjusted(-6.0, -3.5, -5.0, "HOM", "AWY")
     assert a == dict(line=-1.0, edge=-2.5, side="AWY")
+
+
+def _wk(edge, side, edge_inj, side_inj):
+    return dict(edge=edge, bet_side=side, edge_inj=edge_inj,
+                bet_side_inj=side_inj)
+
+
+def test_injury_never_stars_a_game_by_itself():
+    cells = lambda *a: edge_cells(_wk(*a), 4.0)  # noqa: E731
+    assert cells(5.0, "HOM", 6.2, "HOM") == ("⭐ 5.0", "⭐ 6.2")
+    assert cells(3.7, "HOM", 4.4, "HOM") == ("3.7", "4.4")
+    assert cells(-4.4, "AWY", -1.8, "AWY") == ("⭐ 4.4", "1.8")
+    # Injuries flip a starred game to the other team: named, not starred.
+    assert cells(4.5, "HOM", -5.0, "AWY") == ("⭐ 4.5", "AWY 5.0")
+    # Raw has no bet at all.
+    assert cells(0.4, "", -4.6, "AWY") == ("0.4", "AWY 4.6")
+
+
+def test_star_cutoff_uses_the_number_on_screen():
+    assert edge_cells(_wk(3.97, "HOM", 3.96, "HOM"), 4.0) == \
+        ("⭐ 4.0", "⭐ 4.0")
+    assert edge_cells(_wk(3.94, "HOM", 4.2, "HOM"), 4.0) == ("3.9", "4.2")
+
+
+def test_unpriced_edges_are_blank():
+    assert edge_cells(_wk(5.0, "HOM", None, ""), 4.0) == ("⭐ 5.0", "")
+    assert edge_cells(_wk(None, "", None, ""), 4.0) == ("", "")
 
 
 def test_add_injury_grades_both_ways():

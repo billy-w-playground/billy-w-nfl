@@ -20,7 +20,7 @@ from walters import injury_value as inj_val
 from walters import formula_log as flog
 from walters import asof, autosave, lines, overlap
 from walters.board import (DEFAULT_HFA, SB_LOSER, SB_WINNER, bet_str,
-                           board_rows, slate_of)
+                           board_rows, edge_cells, slate_of)
 from walters.datasources import openers as openers_api
 
 st.set_page_config(page_title="Walters NFL Model", page_icon="🏈", layout="wide")
@@ -416,10 +416,9 @@ if GH_TOKEN and GH_REPO:
         pass
 df["Saved"] = ["✓" if (a, h) in already else ""
                for a, h in zip(df["Away"], df["Home"])]
-# Sorted by the injury-adjusted edge, falling back to raw where a game
-# couldn't be priced so it doesn't sink to the bottom.
-df = (df.assign(_k=df["Edge (Inj)"].astype("float64").fillna(
-          df["Edge"].astype("float64")))
+# Sorted by the raw edge; the injury edge sits beside it. See
+# board.edge_cells for why the injury number doesn't do the ranking.
+df = (df.assign(_k=df["Edge"].astype("float64"))
       .sort_values("_k", ascending=False, na_position="last")
       .drop(columns="_k"))
 
@@ -621,42 +620,30 @@ with week_box:
     f_ml = {(x["Away"], x["Home"]): x["ML"] for x in sp_rows}
     wk_rows = []
     for r in live:
-        priced = r.get("edge_inj") is not None
-        side = r["bet_side_inj"] if priced else r["bet_side"]
-        raw = None if r["edge"] is None else abs(r["edge"])
-        inj = abs(r["edge_inj"]) if priced else None
+        side = r["bet_side"]
         form = f_side.get((r["away"], r["home"]), "")
-
-        def edge_cell(edge, team):
-            """The edge, starred at the cutoff, naming the team when it isn't
-            the one under Bet. Cutoffs use the one-decimal number on screen,
-            so a shown 4.0 is 4+."""
-            if edge is None:
-                return ""
-            star = "⭐ " if team and round(edge, 1) >= min_edge else ""
-            other = f"{team} " if team and team != side else ""
-            return f"{star}{other}{edge:.1f}"
-
+        raw_txt, inj_txt = edge_cells(r, min_edge)
         wk_rows.append({
-            "_k": next((e for e in (inj, raw) if e is not None), -1),
+            "_k": -1 if r["edge"] is None else abs(r["edge"]),
             "": "🎯" if side and form == side else "",
             "Game": f"{r['away']} @ {r['home']}"
                     + (" 🚑" if r["qb_flag"] else ""),
-            "Bet": bet_str(r, "bet_side_inj" if priced else "bet_side")
-                   or "—",
-            "Raw": edge_cell(raw, r["bet_side"]),
-            "Injury": edge_cell(inj, r["bet_side_inj"] if priced else ""),
+            "Bet": bet_str(r) or "—",
+            "Raw": raw_txt,
+            "Injury": inj_txt,
             "Formula": f"{form} {f_ml.get((r['away'], r['home']), '')}".strip(),
         })
     wk_rows.sort(key=lambda x: -x["_k"])
     if wk_rows:
         board_table(pd.DataFrame(wk_rows).drop(columns="_k"),
                     team_cols=("Bet",), signal_cols=("Formula",))
-        st.caption("**Raw** is the model's edge before injuries; **Injury** "
-                   f"is after them. ⭐ marks each one that is {min_edge:g}+, "
-                   "and a team name beside a number means that edge is on the "
-                   "other team. Sorted by Injury. 🎯 the Formula is on the "
-                   "same side · 🚑 a starting QB is in doubt. In the "
+        st.caption("**Raw** is the model's edge before injuries. It picks "
+                   "the bet and sorts the table. **Injury** is the same edge "
+                   f"after them. ⭐ marks a Raw edge of {min_edge:g}+. Injury "
+                   "gets one too if it's also that big on the same team, "
+                   "never by itself. A team name beside a number means that "
+                   "edge is on a team other than the bet. 🎯 the Formula is "
+                   "on the same side · 🚑 a starting QB is in doubt. In the "
                    "Formula column, 💰 means that team passes the Formula on "
                    "the moneyline too, and ⚠️ means most of the moneyline "
                    "money is already on it."
@@ -800,15 +787,13 @@ with tab_w:
         view = view[~view["Flags"].str.contains("QB")]
     if hide_saved:
         view = view[view["Saved"] == ""]
-    top = df[(df["Bet (Inj)"] != "") | df["Edge (Inj)"].isna()].head(3)
+    top = df[df["Bet"] != ""].head(3)
     if len(top):
         st.markdown("#### 🔥 TOP PLAYS")
         tcols = st.columns(len(top))
         for tc, (_, tr) in zip(tcols, top.iterrows()):
-            _e = tr["Edge (Inj)"] if pd.notna(tr["Edge (Inj)"]) else tr["Edge"]
-            tc.metric(f"{tr['Away']} @ {tr['Home']}",
-                      tr["Bet (Inj)"] or tr["Bet"] or "—",
-                      f"edge {_e:.1f}" if pd.notna(_e) else None)
+            tc.metric(f"{tr['Away']} @ {tr['Home']}", tr["Bet"],
+                      f"edge {tr['Edge']:.1f}")
     c1, c2, c3 = st.columns(3)
     c1.metric("Games", len(df))
     c2.metric("Edges ≥ 1 pt", int((df["Bet"] != "").sum()))
@@ -816,7 +801,7 @@ with tab_w:
     board_table(view.drop(columns=HIDDEN_COLS, errors="ignore"),
                 team_cols=("Away", "Home", "Bet", "Bet (Inj)"),
                 signal_cols=("Bet",), dim_cols=("Day", "Flags"))
-    st.caption("Sorted by Edge (Inj). Edge is the model as it has always "
+    st.caption("Sorted by Edge, the model as it has always "
                "been. Edge (Inj) adds "
                "points for the starting QB and every missing regular, from "
                "the official report and snap counts. On 385 games it wasn't "

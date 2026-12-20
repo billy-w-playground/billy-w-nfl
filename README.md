@@ -1,59 +1,149 @@
 # Billy Walters NFL Model (Streamlit)
 
-Rebuild of the Walters power-rating + game-factor model, per the book chapter.
-Hit **Run model** and get Walters lines vs the market for every game that week.
+A power-rating and game-factor model built from the Walters book chapter. Hit
+**Run model** to see Walters lines against the market for every game that
+week, with an injury-adjusted edge and the Formula (betting splits) beside
+them.
 
-## Data pipes
-| Source | What | Key needed | Fragility |
+## How a line is made
+1. **Power**: each team's rating, centered so an average team is 0. Sonny
+   Moore by default. If `ratings/<season>_wk<NN>.csv` exists, that week uses
+   the file instead.
+2. **Home field**: 1.5 points by default, 0 at neutral sites. There's a slider
+   in the sidebar.
+3. **Factors**: the book's table (turf, division and conference, primetime,
+   Monday-night hangover, byes by team quality, Super Bowl carryover, schedule
+   fatigue, travel, proximity, body clock, blowout bounce-back, cold weather).
+   Each unit is worth **0.2 points**, per the book.
+4. **Raw edge**: the gap between that line and the market. One point is the
+   smallest edge that counts as a bet.
+
+## Injuries
+The injury edge is the same line, shifted for who is missing. It is a second
+number: the raw line and raw edge never change. Code: `walters/injury_value.py`.
+
+- **Quarterbacks**: this week's starter against the average of whoever started
+  the team's earlier games, using points added per pass play (EPA per
+  dropback). Those games are already in the rating, so a backup's penalty
+  fades the longer he starts.
+- **Everyone else**: 0.83 points per missing full-time player, scaled by his
+  snap share, how many of the team's games he has played, and his chance of
+  sitting.
+- **Chance of sitting**, measured on 2022-24:
+
+  | Report says | Chance he sits |
+  |---|---|
+  | Out | 100% |
+  | Doubtful | 98% |
+  | Questionable | 27%, or 38% if he missed the last game |
+  | Not listed, but missed the last game | 89% |
+
+- **Positions count equally.** Separate position weights fit past seasons
+  better and predicted new games no better.
+- **Blank means no data**, not "no injuries". Week 1 is always blank.
+
+**Where the numbers come from:** fitted on the 2022-24 seasons with nflverse
+data, then tested on games from 2025-26 that they had not seen. They are not
+Walters' own player values. ESPN's injury feed isn't used for the points
+because it stops at 25 players per team. It only feeds the 🚑 flag and the
+injury lists under Game detail.
+
+### Why Raw does the ranking
+Adjusting for injuries makes the lines a little more accurate. It has not made
+the picks better.
+
+Both tables replay 2025 and weeks 2-15 of 2026 (through December 19), graded
+on closing lines.
+
+| Typical miss (RMSE), points | Raw | Injury | Closing line |
 |---|---|---|---|
-| ESPN scoreboard (unofficial JSON) | Schedule, results, day/time, embedded lines | No | Low — stable for years, but unofficial |
-| Open-Meteo | Kickoff temp/rain at stadium lat/lon | No | Low. Forecasts only ~16 days out |
-| ESPN odds (same scoreboard call) | OPENING spread and total, alongside current — DraftKings | No | Low |
-| scoresandodds.com | Public bets% and money% for spread and total (Action Network data) | No | Medium — server-rendered HTML scrape |
-| Weekly ratings file | `ratings/<season>_wk<NN>.csv` committed to the repo — used for that week instead of Sonny Moore (no toggle — presence of the file is the choice) | No | None — it's your file |
-| Sonny Moore | Power ratings (spread-equivalent) | No | Medium — HTML scrape of a hand-maintained page; may serve last season's final ratings until after Week 1 |
-| The Odds API | Consensus market lines | Optional (free tier 500/mo) | Low |
+| 2025 | 13.06 | 12.77 | 12.47 |
+| 2026 | 12.30 | 12.32 | 11.76 |
 
-## The model
-1. **Power**: each ratings source centered at league mean (→ point-spread units,
-   avg team = 0 per the book), then averaged across sources.
-2. **Factors**: the book's full factor table (turf, division/conference,
-   primetime, Monday-night hangover, OT hangover, byes by team quality,
-   Super Bowl carryover, 3rd-away-in-4, consecutive 2+ TZ trips, travel 2000+,
-   proximity, body-clock kickoff penalties, blowout bounce-back, warm-to-cold
-   and dome-to-cold weather ramps).
-3. **Scale**: factor units × **0.2** — the book's "each number is worth
-   one-fifth of a point." The legacy spreadsheet applied units raw (5×
-   overweight); that mode is available as a toggle for comparison only.
-4. **Line**: home margin = ΔPower + HFA (default 1.9, Sonny Moore's number)
-   + scaled factors. Walters home line = −margin. Edge = market − Walters.
+| 4+ edge in | Record |
+|---|---|
+| Raw | 45-40-2 (53%) |
+| Injury | 36-47-2 (43%) |
+| Injury but not Raw | 11-25 (31%) |
 
-## Tabs
-- **Best Bets** — the homepage. Two independent screens with adjustable thresholds: Walters (edge ≥ N points vs the market) and Formula (a side holding under X% of the money while running a ≥ Y-point money-minus-bets differential), for both spreads and totals. Line movement from the true opener is shown per side, and an RLM ✓ marks movement toward that side. A final section lists sides both screens agree on.
-- **Walters Board** — model lines vs market, edges ranked, Top Plays, explicit bet strings, QB-injury flag (🚑), international flag (🌍), high-confidence filter, per-game factor and injury detail, weekly CSV download.
-- **Injuries**: flagged, never auto-valued (ESPN gives no depth chart); enter points per team in the sidebar.
-- **Home field**: defaults to 1.0 — measured HFA has fallen well below the traditional 3.
-- **Saving**: boards are merged into one file per week, one row per game, first snapshot per game wins — so each slate (Thu / Sun / Mon) can be saved before its own kickoff without a later rerun overwriting earlier picks.
-- **History & Edge Analysis** — re-runs completed weeks, grades every pick against ESPN's closing number, and reports win% by edge bucket: does a bigger edge actually win more? Includes record, units at -110, and the 52.4% breakeven line.
+So **Raw picks the bet and sorts the table**. Injury sits beside it as an
+explanation, and it only gets a ⭐ when Raw has one on the same team. These are
+small samples, and the last row was found by looking for it. Treat it as a
+warning sign, not a rule to bet against.
 
-## Removed: Formula / betting splits
-OddsCrowd's bets/money splits come from api.rsblabs.com, which sits behind
-Cloudflare and blocks datacenter IPs — it works from a browser but not from
-Streamlit Cloud. The Formula method is done manually on the OddsCrowd site.
+## The Formula
+A side qualifies when it has under 40% of the bets, under 40% of the money, and
+at least 1 point more money than bets. All three are sliders, and so is how far
+the line may have moved against the side (any amount by default).
 
-## Known gaps (deliberate)
-- **Injuries**: reports are pulled and QB-flagged, but NOT valued in points — the model line ignores them. Use the 🚑 flag to skip games, per your workflow.
-- **OT detection**: ESPN's summary feed doesn't flag OT in this endpoint; OT-hangover factors only fire if enriched manually.
-- **Super Bowl winner/loser**: set manually in the sidebar each season.
+Splits come from scoresandodds.com, for spreads, totals and moneylines. On the
+moneyline, 💰 means the same team passes there too, and ⚠️ means it already has
+at least half of the moneyline money.
 
-## Run
+## Pages
+- **This Week**: the table to act on. Bet, Raw, Injury and Formula for each
+  game, sorted by Raw. ⭐ is a 4+ edge (adjustable), 🎯 means the Formula is on
+  the same side, 🚑 means a starting QB is in doubt. Settings and save status
+  sit below it.
+- **Record**: every method on the raw and injury edges. *Live picks* are games
+  saved before kickoff. *Season replay* re-runs the season with only what was
+  known before each game.
+- **Details**
+  - **Walters board**: every column, top plays, and the factors and injuries
+    behind each game.
+  - **Formula**: this week's qualifying sides and the season record.
+  - **Overlap**: how games do when the Formula and Walters agree.
+  - **History & repair**: results by edge size, model error, every graded pick,
+    and a button that fills gaps in a saved week.
+
+## Saving
+A GitHub Actions job (`.github/workflows/autosave.yml`) saves each game about
+15 minutes before kickoff, with nothing to press. It never replaces a game that
+is already saved. You can still save by hand on This Week.
+
+Only games priced before kickoff count toward the record. Ratings move once
+results are in, so a line priced afterwards already knows the score.
+
+| Folder | Holds |
+|---|---|
+| `history/` | Saved boards, one file per week |
+| `ratings/` | The power ratings a week was priced on |
+| `lines/` | Daily and pre-kickoff log of lines and splits |
+| `formula/` | Final splits and opening lines for past weeks |
+| `audit/` | Save times for boards from before rows carried their own |
+
+## Data sources
+| Source | Used for | If it fails |
+|---|---|---|
+| ESPN (unofficial) | Schedule, scores, lines, openers, depth charts, 🚑 flag | No schedule means no board |
+| Sonny Moore | Power ratings | Needs a ratings file for that week |
+| nflverse (GitHub) | Injury reports, snap counts, QB stats, closing lines, past scores | Injury edge goes blank, raw edge unaffected |
+| scoresandodds.com | Bets% and money% | Formula columns go empty |
+| Open-Meteo | Kickoff temperature and rain | Weather factors skipped |
+| The Odds API (optional key) | Consensus lines | Falls back to ESPN |
+
+## Known gaps
+- **Inactives aren't read.** A Questionable player stays a percentage even at
+  the save 15 minutes before kickoff.
+- **No star or cluster effect.** A missing star costs the same as any other
+  full-time player, and several injuries at one position simply add up.
+- **Overtime hangover never fires.** The schedule feed doesn't mark overtime.
+- **Super Bowl winner and loser** are set by hand each season: `SB_WINNER` and
+  `SB_LOSER` in `walters/board.py`, or the sidebar for a single run.
+- **ESPN's opener can be weeks old.** The app uses its own logged opener when
+  there is one.
+
+## Run it
 ```
 pip install -r requirements.txt
 streamlit run app.py
 ```
-Deploy free: push to GitHub → share.streamlit.io → point at `app.py`.
+To deploy: push to GitHub, then point share.streamlit.io at `app.py`. First-time
+setup is in `SETUP_GUIDE.md`.
 
 ## Tests
 ```
 python tests/test_scoring.py
+python tests/test_injury_formula.py
+python tests/test_autosave.py
 ```

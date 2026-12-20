@@ -43,6 +43,34 @@ def inj_edge(r: dict) -> float | None:
     return None if e is None else round(abs(e), 2)
 
 
+def edge_cells(r: dict, min_edge: float) -> tuple[str, str]:
+    """(Raw, Injury) as the This Week table prints them.
+
+    Raw picks the bet and Injury explains it. A star means the edge is at the
+    cutoff, judged on the one-decimal number on screen, so a shown 4.0 is 4+.
+    Injury is starred only when Raw is too, on the same team: replayed over
+    2025 and weeks 2-15 of 2026, 4+ edges that only the injury number reached
+    went 11-25, against 45-40-2 for Raw. A team name beside a number means
+    that edge isn't on the team being bet."""
+    bet = r.get("bet_side") or ""
+
+    def big(edge, team):
+        return bool(team) and edge is not None \
+            and round(abs(edge), 1) >= min_edge
+
+    def cell(edge, team, star):
+        if edge is None:
+            return ""
+        other = f"{team} " if team and team != bet else ""
+        return f"{'⭐ ' if star else ''}{other}{abs(edge):.1f}"
+
+    raw, inj = r.get("edge"), r.get("edge_inj")
+    side = r.get("bet_side_inj") or ""
+    raw_star = big(raw, bet)
+    return (cell(raw, bet, raw_star),
+            cell(inj, side, raw_star and side == bet and big(inj, side)))
+
+
 def board_rows(results: list[dict], hfa: float) -> list[dict]:
     """The rows that get shown and saved, one per game."""
     rows = []
