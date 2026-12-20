@@ -509,7 +509,7 @@ with settings:
     st.markdown("**Walters**")
     min_edge = st.slider("Edge that counts as a play (pts)", 1.0, 12.0, 4.0,
                          0.5, key="bb_min_edge",
-                         help="Marks the ⭐ rows and sets the cutoff on the "
+                         help="Marks the ⭐ edges and sets the cutoff on the "
                               "Record tab.")
     st.markdown("**Formula**")
     max_bets = st.slider("Max bets % on the side", 5.0, 100.0, 40.0, 1.0,
@@ -624,33 +624,39 @@ with week_box:
         priced = r.get("edge_inj") is not None
         side = r["bet_side_inj"] if priced else r["bet_side"]
         raw = None if r["edge"] is None else abs(r["edge"])
-        edge = abs(r["edge_inj"]) if priced else raw
+        inj = abs(r["edge_inj"]) if priced else None
         form = f_side.get((r["away"], r["home"]), "")
-        # Cutoffs use the one-decimal number on screen, so a shown 4.0 is 4+.
-        play = (bool(side) and edge is not None
-                and round(edge, 1) >= min_edge)
+
+        def edge_cell(edge, team):
+            """The edge, starred at the cutoff, naming the team when it isn't
+            the one under Bet. Cutoffs use the one-decimal number on screen,
+            so a shown 4.0 is 4+."""
+            if edge is None:
+                return ""
+            star = "⭐ " if team and round(edge, 1) >= min_edge else ""
+            other = f"{team} " if team and team != side else ""
+            return f"{star}{other}{edge:.1f}"
+
         wk_rows.append({
-            "_k": -1 if edge is None else edge,
-            "": ("⭐" if play else "") + ("🎯" if side and form == side else ""),
+            "_k": next((e for e in (inj, raw) if e is not None), -1),
+            "": "🎯" if side and form == side else "",
             "Game": f"{r['away']} @ {r['home']}"
                     + (" 🚑" if r["qb_flag"] else ""),
             "Bet": bet_str(r, "bet_side_inj" if priced else "bet_side")
                    or "—",
-            "Edge": "" if edge is None else f"{edge:.1f}",
-            # Name the side when the raw model liked the other team.
-            "Raw": "" if raw is None else (
-                f"{r['bet_side']} " if r["bet_side"] and side
-                and r["bet_side"] != side else "") + f"{raw:.1f}",
+            "Raw": edge_cell(raw, r["bet_side"]),
+            "Injury": edge_cell(inj, r["bet_side_inj"] if priced else ""),
             "Formula": f"{form} {f_ml.get((r['away'], r['home']), '')}".strip(),
         })
     wk_rows.sort(key=lambda x: -x["_k"])
     if wk_rows:
         board_table(pd.DataFrame(wk_rows).drop(columns="_k"),
-                    team_cols=("Bet",), signal_cols=("Formula",),
-                    dim_cols=("Raw",))
-        st.caption(f"⭐ edge of {min_edge:g}+ · 🎯 the Formula is on the same "
-                   "side · 🚑 a starting QB is in doubt. **Edge** is after "
-                   "injuries; **Raw** is the model before them. In the "
+                    team_cols=("Bet",), signal_cols=("Formula",))
+        st.caption("**Raw** is the model's edge before injuries; **Injury** "
+                   f"is after them. ⭐ marks each one that is {min_edge:g}+, "
+                   "and a team name beside a number means that edge is on the "
+                   "other team. Sorted by Injury. 🎯 the Formula is on the "
+                   "same side · 🚑 a starting QB is in doubt. In the "
                    "Formula column, 💰 means that team passes the Formula on "
                    "the moneyline too, and ⚠️ means most of the moneyline "
                    "money is already on it."
