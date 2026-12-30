@@ -80,8 +80,11 @@ def grade_weeks(season: int, weeks: list[int], rebuilt, closing: dict,
                 continue
             # Games with no bet are kept (result "") so the overlap knows
             # which games Walters passed on.
+            cover = hs - as_ + r["market_home_spread"]
             graded.append(dict(
                 season=season, week=wk,
+                cover=(None if not r["bet_side"] else round(
+                    cover if r["bet_side"] == r["home"] else -cover, 1)),
                 ratings="archived" if file_r else "rebuilt",
                 away=r["away"], home=r["home"],
                 bet=r["bet_side"], edge=r["edge"],
@@ -196,6 +199,23 @@ def at_least(graded: list[dict], min_edge: float) -> list[dict]:
     on the away side is the same size disagreement as +6 on the home side."""
     return [g for g in graded
             if g.get("edge") is not None and abs(g["edge"]) >= min_edge]
+
+
+CLOSE_PTS = 2.0
+
+
+def margins(graded: list[dict]) -> dict:
+    """Wins and losses split by whether the bet was decided by 2 points or
+    less. Both sides are split: forgiving only the close losses would flatter
+    any record."""
+    out = dict(clear_w=0, close_w=0, close_l=0, clear_l=0)
+    for g in _decided(graded):
+        c = g.get("cover")
+        if c is None or g["result"] == "P":
+            continue
+        out[("close_" if abs(c) <= CLOSE_PTS else "clear_")
+            + g["result"].lower()] += 1
+    return out
 
 
 def overall(graded: list[dict]) -> dict:

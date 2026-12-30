@@ -20,6 +20,8 @@ import os
 import sys
 import time
 
+from . import weeks
+
 LEAD = dt.timedelta(minutes=15)         # save this long before kickoff
 LOOKAHEAD = dt.timedelta(minutes=330)   # how far ahead a run takes charge;
                                         # keep under the job's timeout-minutes
@@ -43,8 +45,9 @@ def kick(g: dict) -> dt.datetime:
 
 def active_week(season: int, fetch_week, now: dt.datetime,
                 start: int = 1) -> tuple[int, list[dict]]:
-    """First week with a game still to come, and its games."""
-    for wk in range(max(1, start), 19):
+    """First week with a game still to come, and its games. Playoff rounds
+    are weeks 19-22 and appear once their matchups are set."""
+    for wk in range(max(1, start), weeks.SUPER_BOWL + 1):
         games = fetch_week(season, wk)
         if any(kick(g) > now for g in games):
             return wk, games
@@ -56,10 +59,7 @@ def current_week() -> int:
     import requests
     from .datasources.espn import BASE
     try:
-        j = requests.get(BASE, timeout=20).json()
-        if int(j["season"]["type"]) != 2:
-            return 1
-        return int(j["week"]["number"])
+        return weeks.from_espn(requests.get(BASE, timeout=20).json())
     except Exception:
         return 1
 
@@ -74,12 +74,12 @@ def due(games: list[dict], saved: set, now: dt.datetime) -> list[list[dict]]:
     return [by[k] for k in sorted(by)]
 
 
-def slipped(weeks, season: int, repo: str, token: str, fetch_week, snap,
+def slipped(which, season: int, repo: str, token: str, fetch_week, snap,
             now: dt.datetime) -> list[str]:
     """Games that kicked off recently and were never saved. A run that starts
     after a kickoff sees nothing to do and would otherwise pass."""
     out = []
-    for wk in weeks:
+    for wk in which:
         recent = [g for g in fetch_week(season, wk)
                   if now - ALERT <= kick(g) <= now]
         if recent:
@@ -161,6 +161,25 @@ def log_lines(games: list[dict], season: int, week: int, repo: str,
     return True
 
 
+def log_kalshi(group: list[dict], season: int, week: int, repo: str,
+               token: str, snap, fetch_kalshi, now) -> int:
+    """Save Kalshi's prices for the games about to kick off. Returns how many
+    contracts were logged."""
+    from .datasources import kalshi
+    prices = fetch_kalshi()
+    if now() >= kick(group[0]):         # these would be in-game prices
+        log("kalshi: too late, not logged")
+        return 0
+    rows = kalshi.rows(group, prices, week, f"{now():%Y-%m-%dT%H:%MZ}")
+    if rows:
+        path = kalshi.path_for(season, week)
+        _, text = snap.get_existing(repo, token, path)
+        snap.save_text(repo, token, path, kalshi.append(text, rows),
+                       f"Kalshi {season} wk{week}: {len(group)} games")
+    log(f"kalshi: {len(rows)} contracts for {len(group)} games")
+    return len(rows)
+
+
 def archive_formula(season: int, repo: str, token: str, snap, fetch_splits,
                     closing: dict, fetch_openers) -> int:
     """Add finished weeks that aren't in formula/<season>_splits.csv yet:
@@ -190,13 +209,13 @@ def archive_formula(season: int, repo: str, token: str, snap, fetch_splits,
 
 
 def run(repo: str, token: str, *, fetch_week, price, snap, fetch_splits,
-        archive=None, start_week: int = 1, now=lambda: dt.datetime.now(UTC),
+        archive=None, fetch_kalshi=None, start_week: int = 1, now=lambda: dt.datetime.now(UTC),
         sleep=time.sleep) -> int:
     """One wake-up. Returns the number of kickoffs missed."""
     season = season_of(now())
     week, games = active_week(season, fetch_week, now(), start_week)
     if not week:
-        log("season's over")
+        log("no games on the schedule")
         return 0
     fresh = False
     try:
@@ -224,13 +243,19 @@ def run(repo: str, token: str, *, fetch_week, price, snap, fetch_splits,
                       snap, fetch_splits, now, force=True)
         except Exception as e:
             log(f"lines not logged: {e}")
+        if fetch_kalshi:
+            try:
+                log_kalshi(group, season, week, repo, token, snap,
+                           fetch_kalshi, now)
+            except Exception as e:
+                log(f"kalshi not logged: {type(e).__name__}: {e}")
     return missed
 
 
 def main() -> int:
     from . import snapshots
     from .board import price_week
-    from .datasources import closing, espn, openers, splits
+    from .datasources import closing, espn, kalshi, openers, splits
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
 
     def archive(yr):
@@ -241,6 +266,7 @@ def main() -> int:
             missed = run(repo, token, fetch_week=espn.fetch_week,
                          price=price_week, snap=snapshots,
                          fetch_splits=splits.fetch, archive=archive,
+                         fetch_kalshi=kalshi.fetch,
                          start_week=current_week())
             break
         except Exception as e:      # one bad response shouldn't cost a slate
@@ -268,11 +294,19 @@ def main() -> int:
                 f"{sum(r['market_home_spread'] is not None for r in res)} "
                 f"lines, {sum(r['edge_inj'] is not None for r in res)} "
                 "injury-adjusted")
+            try:
+                got = kalshi.rows(espn.fetch_week(season, wk), kalshi.fetch(),
+                                  wk, "")
+                log("check: kalshi has " + ", ".join(
+                    f"{sum(r['Market'] == k for r in got)} {k}"
+                    for k in kalshi.SERIES) + " contracts on "
+                    f"{len({(r['Away'], r['Home']) for r in got})} games")
+            except Exception as e:
+                log(f"check: kalshi failed: {type(e).__name__}: {e}")
     # ESPN may already be on the next week when Monday's game is checked.
-    # current_week() also says 1 once the regular season ends, so look at 18.
     wk = current_week()
     try:
-        gone = slipped((wk - 1, wk) if wk > 1 else (1, 18),
+        gone = slipped([w for w in (wk - 1, wk) if 1 <= w <= weeks.SUPER_BOWL],
                        season_of(dt.datetime.now(UTC)), repo, token,
                        espn.fetch_week, snapshots, dt.datetime.now(UTC))
     except Exception as e:

@@ -102,7 +102,7 @@ def load(season: int, timeout: int = 90) -> dict:
     season = int(season)
     starters, played = {}, set()
     for r in _rows(GAMES_URL, timeout):
-        if r.get("season") != str(season) or r.get("game_type") != "REG":
+        if r.get("season") != str(season) or r.get("game_type") == "PRE":
             continue
         wk = int(r["week"])
         for side in ("home", "away"):
@@ -124,7 +124,8 @@ def load(season: int, timeout: int = 90) -> dict:
                 raise
             continue
         for r in rows:
-            if r.get("season_type") != "REG":
+            if r.get("season_type") != "REG" and (
+                    yr != season or r.get("season_type") != "POST"):
                 continue
             db = _f(r.get("attempts")) + _f(r.get("sacks_suffered"))
             if db <= 0:
@@ -141,7 +142,7 @@ def load(season: int, timeout: int = 90) -> dict:
 
     snaps = defaultdict(dict)        # (team, week) -> {name: (pos, share, label)}
     for r in _rows(f"{BASE}/snap_counts/snap_counts_{season}.csv", timeout):
-        if r.get("game_type") != "REG":
+        if r.get("game_type") == "PRE":
             continue
         share = max(_f(r.get("offense_pct")), _f(r.get("defense_pct")))
         if share > 0:
@@ -150,7 +151,7 @@ def load(season: int, timeout: int = 90) -> dict:
 
     status = {}
     for r in _rows(f"{BASE}/injuries/injuries_{season}.csv", timeout):
-        if r.get("game_type") == "REG":
+        if r.get("game_type") != "PRE":
             status[(_team(r["team"]), int(r["week"]),
                     norm_name(r["full_name"]))] = _status(r)
 

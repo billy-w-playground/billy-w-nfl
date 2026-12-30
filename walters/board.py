@@ -5,6 +5,8 @@ job is the same row the app would have saved.
 """
 from __future__ import annotations
 
+from .weeks import SUPER_BOWL
+
 # The app's sidebar starts from these and the auto-save job always uses them.
 DEFAULT_HFA = 1.5
 SB_WINNER, SB_LOSER = "SEA", "NE"        # played just before the 2026 season
@@ -80,7 +82,9 @@ def board_rows(results: list[dict], hfa: float) -> list[dict]:
             # Keep the literal "QB" in the string — the Walters tab's
             # high-confidence filter matches on it.
             flags.append("🚑 QB " + "/".join(r.get("qb_flag_teams") or []))
-        if r["neutral_site"]:
+        if r.get("week") == SUPER_BOWL:
+            flags.append("🏆 SB")
+        elif r["neutral_site"]:
             flags.append("🌍 INTL")
             if not r.get("venue_recognized", True):
                 flags.append("⚠️ VENUE?")

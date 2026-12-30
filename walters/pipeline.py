@@ -5,7 +5,8 @@ from .teams import TEAMS
 from .scoring import (GameContext, TeamGameState, score_game,
                       BOOK_FACTOR_SCALE, haversine_miles)
 from .datasources import espn, weather as wx
-from .teams import intl_venue_lookup
+from .teams import intl_venue_lookup, super_bowl_venue
+from .weeks import LAST_REG, SUPER_BOWL, is_playoff
 
 
 def blend_power(massey: dict[str, float] | None,
@@ -46,7 +47,11 @@ def _team_state(abbr: str, week: int, history: dict[int, list[dict]],
 
     prev = history.get(week - 1, [])
     last = next((g for g in prev if abbr in (g["home"], g["away"])), None)
-    if last is None and week > 1:
+    if last is None and is_playoff(week):
+        # The top seed sitting out the Wild Card round has its own, smaller
+        # factor in the book. No other playoff gap is a bye.
+        st.playoff_bye = week == LAST_REG + 2
+    elif last is None and week > 1:
         st.off_bye = True
     elif last is not None:
         st.last_game_day = last["game_day"]
@@ -61,7 +66,7 @@ def _team_state(abbr: str, week: int, history: dict[int, list[dict]],
     away_count = 0
     for w in range(max(1, week - 3), week + 1):
         for g in history.get(w, []):
-            if g["away"] == abbr:
+            if g["away"] == abbr and w != SUPER_BOWL:
                 away_count += 1
     st.third_away_in_four = away_count >= 3
     return st
@@ -99,7 +104,7 @@ def run_week(season: int, week: int,
         from .teams import TZ_OFFSET
         prev = history.get(week - 1, [])
         last_away = next((p for p in prev if p["away"] == g["away"]), None)
-        if last_away:
+        if last_away and week != SUPER_BOWL:
             last_home_tz = TZ_OFFSET[TEAMS[last_away["home"]]["tz"]]
             away_tz = TZ_OFFSET[at["tz"]]
             cur_home_tz = TZ_OFFSET[ht["tz"]]
@@ -113,7 +118,8 @@ def run_week(season: int, week: int,
         ctx.game_day = g["game_day"]
         venue_recognized = True
         if g["neutral_site"]:
-            ctx.venue_latlon = intl_venue_lookup(g.get("venue", ""))
+            ctx.venue_latlon = (super_bowl_venue if week == SUPER_BOWL
+                                else intl_venue_lookup)(g.get("venue", ""))
             venue_recognized = ctx.venue_latlon is not None
 
         if fetch_weather and not ht["dome"] and not g["neutral_site"]:

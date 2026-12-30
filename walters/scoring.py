@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from math import radians, sin, cos, asin, sqrt
 
 from .teams import TEAMS, TZ_OFFSET
+from .weeks import SUPER_BOWL
 
 BOOK_FACTOR_SCALE = 0.2
 
@@ -96,14 +97,19 @@ def compute_factors(g: GameContext) -> list[FactorHit]:
             hits.append(FactorHit(name, units, side))
 
     # --- Turf / division / conference -------------------------------------
-    if H["turf"] == A["turf"]:
+    # The Super Bowl's home team is only a label, so nothing that rewards
+    # being at home applies there.
+    super_bowl = g.week == SUPER_BOWL
+    if super_bowl:
+        pass
+    elif H["turf"] == A["turf"]:
         hit("Same turf", 1, "away")
     else:
         hit("Opposite turf", 1, "home")
     same_div = H["conference"] == A["conference"] and H["division"] == A["division"]
     if same_div:
         hit("Same division", 1, "away")
-    if H["conference"] != A["conference"]:
+    if H["conference"] != A["conference"] and not super_bowl:
         hit("Different conferences", 1, "home")
 
     # --- Primetime (skip on neutral sites: no true home crowd) ------------
@@ -203,7 +209,7 @@ def compute_factors(g: GameContext) -> list[FactorHit]:
     # --- Proximity (an away-team advantage when visiting near-home turf) ---
     prox_units = {"FL": 1, "TX": 1, "SE": 1, "LA": 2, "LV_LA": 1,
                   "IND_CIN": 1, "NE": 1, "NYG_NYJ": 2, "BAL_WAS": 2, "CHI_GB": 1}
-    for tag, u in prox_units.items():
+    for tag, u in ({} if super_bowl else prox_units).items():
         if tag in A["proximity"] and tag in H["proximity"] and g.home.abbr != g.away.abbr:
             hit(f"Proximity {tag}", u, "away")
 

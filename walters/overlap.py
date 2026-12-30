@@ -51,7 +51,12 @@ def join(formula: list[dict], walters: list[dict], min_edge: float = 1.0,
             walters=(side if on else ""), edge=(round(edge, 1) if on else None),
             bets=(p["bets"] if p else None), money=(p["money"] if p else None),
             move=(p["move"] if p else ""), mv=(p["mv"] if p else None),
-            score=g.get("score"), result=(p["result"] if p else res),
+            score=g.get("score"),
+            # An agreement is graded on the Walters row's own line: the saved
+            # one for live picks, the close in a replay.
+            result=(p["result"] if p and kind != AGREE else res),
+            cover=(p.get("cover") if p and kind != AGREE else
+                   g.get("cover_inj" if injured else "cover")),
             priced=g.get("timing") or g.get("ratings") or ""))
     return out
 

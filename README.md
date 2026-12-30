@@ -82,12 +82,13 @@ at least half of the moneyline money.
 
 ## Pages
 - **This Week**: the table to act on. Bet, Raw, Injury and Formula for each
-  game, sorted by Raw. ⭐ is a 4+ edge (adjustable), 🎯 means the Formula is on
+  game, sorted by Raw, plus the cost of the nearest Kalshi contract. ⭐ is a 4+ edge (adjustable), 🎯 means the Formula is on
   the same side, 🚑 means a starting QB is in doubt. Settings and save status
   sit below it.
 - **Record**: every method on the raw and injury edges. *Live picks* are games
   saved before kickoff. *Season replay* re-runs the season with only what was
-  known before each game.
+  known before each game. *How close were they?* splits wins and losses decided
+  by 2 points or less. Playoff games have their own record.
 - **Details**
   - **Walters board**: every column, top plays, and the factors and injuries
     behind each game.
@@ -109,8 +110,12 @@ results are in, so a line priced afterwards already knows the score.
 | `history/` | Saved boards, one file per week |
 | `ratings/` | The power ratings a week was priced on |
 | `lines/` | Daily and pre-kickoff log of lines and splits |
+| `kalshi/` | Kalshi winner, spread and total prices just before kickoff |
 | `formula/` | Final splits and opening lines for past weeks |
 | `audit/` | Save times for boards from before rows carried their own |
+
+**Playoffs** are weeks 19-22: Wild Card, Divisional, Conference championships,
+Super Bowl. They save the same way once matchups are set.
 
 ## Data sources
 | Source | Used for | If it fails |
@@ -119,6 +124,7 @@ results are in, so a line priced afterwards already knows the score.
 | Sonny Moore | Power ratings | Needs a ratings file for that week |
 | nflverse (GitHub) | Injury reports, snap counts, QB stats, closing lines, past scores | Injury edge goes blank, raw edge unaffected |
 | scoresandodds.com | Bets% and money% | Formula columns go empty |
+| Kalshi (public API) | Contract prices, for tracking only | Kalshi column goes empty |
 | Open-Meteo | Kickoff temperature and rain | Weather factors skipped |
 | The Odds API (optional key) | Consensus lines | Falls back to ESPN |
 
@@ -146,4 +152,5 @@ setup is in `SETUP_GUIDE.md`.
 python tests/test_scoring.py
 python tests/test_injury_formula.py
 python tests/test_autosave.py
+python tests/test_playoffs_kalshi.py
 ```

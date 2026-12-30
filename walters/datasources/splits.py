@@ -15,13 +15,15 @@ so the first team token is the AWAY side, the second is HOME, the first
 percentage pair is tickets and the second is money. Totals blocks use
 "Over (o48.5)" / "Under (u48.5)"; moneyline blocks carry no line.
 
-Historical weeks are addressable with ?week=<season>-reg-<n>.
+Historical weeks are addressable with ?week=<season>-reg-<n>,
+and playoff rounds with <season>-post-<1 to 4>.
 """
 from __future__ import annotations
 import re
 
 import requests
 
+from .. import weeks
 from ..teams import resolve
 
 URL = "https://www.scoresandodds.com/nfl/consensus-picks"
@@ -107,7 +109,7 @@ def fetch_raw(week_slug: str | None = None, timeout: int = 25) -> str:
 
 
 def week_slug(season: int, week: int) -> str:
-    return f"{season}-reg-{int(week)}"
+    return weeks.splits_slug(season, week)
 
 
 def _norm(tok: str) -> str | None:

@@ -2,12 +2,13 @@
 
 Endpoint (undocumented but stable for years):
   https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard
-  ?dates=YYYY&seasontype=2&week=N        (seasontype 2 = regular season)
+  ?dates=YYYY&seasontype=2&week=N        (2 = regular season, 3 = playoffs)
 """
 from __future__ import annotations
 import datetime as dt
 import requests
 
+from .. import weeks
 from ..teams import resolve
 
 BASE = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
@@ -15,14 +16,16 @@ BASE = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
 # requests' defaults and 403s when sent a browser CORS fingerprint.
 
 
-def fetch_week(season: int, week: int, seasontype: int = 2, timeout: int = 20) -> list[dict]:
-    """Return normalized game dicts for one week.
+def fetch_week(season: int, week: int, timeout: int = 20) -> list[dict]:
+    """Return normalized game dicts for one week. Weeks 19-22 are the playoff
+    rounds (see walters/weeks.py); matchups not set yet are left out.
 
     Each dict: week, home, away, date_utc (ISO), game_day (Thu/Sun/...),
     kickoff_et_hour, neutral_site, completed, home_score, away_score,
     market_home_spread (None if no odds), over_under.
     """
-    params = {"dates": season, "seasontype": seasontype, "week": week}
+    seasontype, n = weeks.to_espn(week)
+    params = {"dates": season, "seasontype": seasontype, "week": n}
     r = requests.get(BASE, params=params, timeout=timeout)
     r.raise_for_status()
     data = r.json()

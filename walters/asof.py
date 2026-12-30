@@ -36,7 +36,11 @@ def load_results(season: int, timeout: int = 60) -> list[tuple]:
     out = []
     for g in csv.DictReader(io.StringIO(r.text)):
         yr = int(g["season"])
-        if g.get("game_type") != "REG" or not season - 2 <= yr <= season:
+        if not season - 2 <= yr <= season:
+            continue
+        # This season's playoffs count, for pricing later rounds. Earlier
+        # seasons' don't, so past replays keep the ratings they always had.
+        if g.get("game_type") != "REG" and yr != season:
             continue
         try:
             margin = float(g["home_score"]) - float(g["away_score"])

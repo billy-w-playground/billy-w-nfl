@@ -202,6 +202,19 @@ INTL_VENUES = {
 }
 
 
+def super_bowl_venue(venue_name: str):
+    """(lat, lon) for a Super Bowl site, or None: travel is then skipped."""
+    key = (venue_name or "").upper()
+    for k, team in (("SOFI", "LAR"), ("MERCEDES-BENZ", "ATL"),
+                    ("ALLEGIANT", "LV"), ("CAESARS SUPERDOME", "NO"),
+                    ("STATE FARM", "ARI"), ("HARD ROCK", "MIA"),
+                    ("NRG", "HOU"), ("AT&T", "DAL"), ("LEVI", "SF"),
+                    ("RAYMOND JAMES", "TB"), ("U.S. BANK", "MIN")):
+        if k in key:
+            return TEAMS[team]["lat"], TEAMS[team]["lon"]
+    return None
+
+
 def intl_venue_lookup(venue_name: str):
     if not venue_name:
         return None

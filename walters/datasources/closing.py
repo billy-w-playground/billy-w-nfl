@@ -26,12 +26,13 @@ def _t(code: str) -> str:
 
 def closing_lines(season: int, timeout: int = 60
                   ) -> dict[tuple[int, str, str], dict]:
-    """{(week, away, home): {home_spread, total, home_score, away_score}}"""
+    """{(week, away, home): {home_spread, total, home_score, away_score}},
+    playoffs included as weeks 19-22."""
     r = requests.get(URL, timeout=timeout)
     r.raise_for_status()
     out = {}
     for row in csv.DictReader(r.text.splitlines()):
-        if row.get("season") != str(season) or row.get("game_type", "REG") != "REG":
+        if row.get("season") != str(season) or row.get("game_type") == "PRE":
             continue
         try:
             wk = int(row["week"])

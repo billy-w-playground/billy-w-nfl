@@ -4,15 +4,18 @@ name: Auto-save
 
 on:
   schedule:
-    # Twice an hour, 6am-11pm Eastern, September to January. Off the hour,
-    # when GitHub's scheduler is least likely to be late or skip a run.
-    - cron: "7,37 0-4,11-23 * 1,9-12 *"
+    # Twice an hour, 6am-11pm Eastern, September to February
+    # (the Super Bowl). Off the hour, when GitHub's scheduler is least likely
+    # to be late or skip a run.
+    - cron: "7,37 0-4,11-23 * 1,2,9-12 *"
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - .github/workflows/autosave.yml
       - walters/autosave.py
+      - walters/weeks.py
+      - walters/datasources/kalshi.py
       - walters/formula_log.py
       - walters/datasources/splits.py
 
