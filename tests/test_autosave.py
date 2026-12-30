@@ -123,9 +123,47 @@ def test_hand_saved_games_are_left_alone():
 
 def test_nothing_soon_exits_without_waiting():
     g = [game("A", "B", KICK)]
-    start = KICK - dt.timedelta(hours=5)
+    start = KICK - dt.timedelta(hours=6)
     missed, repo, c = go(start, g)
     assert missed == 0 and not repo.saved and c.now() == start
+
+
+def test_week_16_run_times_now_catch_every_kickoff():
+    # When GitHub really started the job, and the five kickoffs it missed.
+    def t(day, h, m):
+        return dt.datetime(2026, 12, day, h, m, tzinfo=UTC)
+    for start, kickoff in [(t(25, 17, 37), t(25, 21, 30)),
+                           (t(27, 17, 20), t(27, 21, 5)),
+                           (t(27, 17, 20), t(27, 21, 25)),
+                           (t(27, 21, 34), t(28, 1, 20)),
+                           (t(28, 21, 26), t(29, 1, 15))]:
+        _, repo, _ = go(start, [game("A", "B", kickoff)])
+        assert repo.saved[("A", "B")] == kickoff - a.LEAD
+
+
+def test_job_time_limit_covers_the_look_ahead():
+    import re
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, ".github/workflows/autosave.yml")) as f:
+        limit = int(re.search(r"timeout-minutes: (\d+)", f.read()).group(1))
+    assert a.LOOKAHEAD < dt.timedelta(minutes=limit) \
+        <= dt.timedelta(minutes=360)
+
+
+def test_a_missed_game_is_flagged_until_repaired_or_old():
+    g = [game("A", "B", KICK), game("C", "D", KICK),
+         game("E", "F", KICK + dt.timedelta(hours=9))]
+    repo = Repo(None, saved=[("C", "D")])
+
+    def check(hours):
+        return a.slipped((15, 16), 2026, "r", "t",
+                         lambda s, w: g if w == 16 else [], repo,
+                         KICK + dt.timedelta(hours=hours))
+    assert check(-1) == []
+    assert check(3) == ["week 16 A@B"]
+    assert check(17) == ["week 16 E@F"]
+    repo.saved[("A", "B")] = None
+    assert check(3) == []
 
 
 def test_failures_are_retried_until_kickoff():

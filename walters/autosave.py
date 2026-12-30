@@ -4,9 +4,13 @@ Run by .github/workflows/autosave.yml:  python -m walters.autosave
 
 GitHub's scheduler is not punctual. A job set for 12:45 can start at 1:10 or
 not at all, and a save after kickoff doesn't count. So nothing here depends on
-WHEN the job starts: it wakes twice an hour, looks over three hours ahead, and
-if a game is coming it waits inside the job until 15 minutes before kickoff.
-Each kickoff gets six or so chances, and the first to save wins.
+WHEN the job starts: it looks five and a half hours ahead, and if a game is
+coming it waits inside the job until 15 minutes before kickoff.
+
+It's scheduled twice an hour, but GitHub really starts it 3 to 5 times a day.
+In Week 16 of 2026 that left gaps a 200-minute look-ahead couldn't cover, and
+five games went unsaved. A job can run 6 hours at most, so 330 minutes is
+close to the ceiling. A game that still slips through fails the run.
 
 A game already saved (by hand, or by an earlier run) is never touched.
 """
@@ -17,7 +21,9 @@ import sys
 import time
 
 LEAD = dt.timedelta(minutes=15)         # save this long before kickoff
-LOOKAHEAD = dt.timedelta(minutes=200)   # how far ahead a run takes charge
+LOOKAHEAD = dt.timedelta(minutes=330)   # how far ahead a run takes charge;
+                                        # keep under the job's timeout-minutes
+ALERT = dt.timedelta(hours=16)          # keep flagging a missed game this long
 STOP = dt.timedelta(seconds=45)         # too close to kickoff to start a save
 RETRY_SECONDS = 45
 UTC = dt.timezone.utc
@@ -66,6 +72,21 @@ def due(games: list[dict], saved: set, now: dt.datetime) -> list[list[dict]]:
                 and (g["away"], g["home"]) not in saved:
             by.setdefault(kick(g), []).append(g)
     return [by[k] for k in sorted(by)]
+
+
+def slipped(weeks, season: int, repo: str, token: str, fetch_week, snap,
+            now: dt.datetime) -> list[str]:
+    """Games that kicked off recently and were never saved. A run that starts
+    after a kickoff sees nothing to do and would otherwise pass."""
+    out = []
+    for wk in weeks:
+        recent = [g for g in fetch_week(season, wk)
+                  if now - ALERT <= kick(g) <= now]
+        if recent:
+            saved = snap.saved_games(repo, token, season, wk)
+            out += [f"week {wk} {g['away']}@{g['home']}" for g in recent
+                    if (g["away"], g["home"]) not in saved]
+    return out
 
 
 def save_group(group: list[dict], season: int, week: int, repo: str,
@@ -247,7 +268,20 @@ def main() -> int:
                 f"{sum(r['market_home_spread'] is not None for r in res)} "
                 f"lines, {sum(r['edge_inj'] is not None for r in res)} "
                 "injury-adjusted")
-    return 1 if missed else 0
+    # ESPN may already be on the next week when Monday's game is checked.
+    # current_week() also says 1 once the regular season ends, so look at 18.
+    wk = current_week()
+    try:
+        gone = slipped((wk - 1, wk) if wk > 1 else (1, 18),
+                       season_of(dt.datetime.now(UTC)), repo, token,
+                       espn.fetch_week, snapshots, dt.datetime.now(UTC))
+    except Exception as e:
+        log(f"couldn't check for missed games: {type(e).__name__}: {e}")
+        gone = []
+    if gone:
+        print("::error title=Games not saved before kickoff::"
+              + ", ".join(gone), flush=True)
+    return 1 if missed or gone else 0
 
 
 if __name__ == "__main__":

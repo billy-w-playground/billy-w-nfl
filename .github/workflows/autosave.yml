@@ -28,7 +28,7 @@ concurrency:
 jobs:
   save:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 355      # GitHub's cap is 360; LOOKAHEAD must fit inside
     steps:
       - uses: actions/checkout@v7
         with:
