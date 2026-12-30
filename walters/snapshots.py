@@ -60,12 +60,18 @@ def get_existing(repo: str, token: str, path: str, timeout: int = 20):
 def saved_games(repo: str, token: str, season: int, week: int,
                 timeout: int = 20) -> set[tuple[str, str]]:
     """(away, home) pairs already recorded for this week."""
+    return set(saved_rows(repo, token, season, week, timeout))
+
+
+def saved_rows(repo: str, token: str, season: int, week: int,
+               timeout: int = 20) -> dict[tuple[str, str], dict]:
+    """{(away, home): row} as recorded for this week."""
     import csv as _csv
     import io as _io
     _, text = get_existing(repo, token, path_for(season, week), timeout)
     if not text:
-        return set()
-    return {(r.get("Away", ""), r.get("Home", ""))
+        return {}
+    return {(r.get("Away", ""), r.get("Home", "")): r
             for r in _csv.DictReader(_io.StringIO(text))}
 
 

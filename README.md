@@ -83,9 +83,9 @@ at least half of the moneyline money.
 ## Pages
 - **This Week**: the table to act on. Bet, Raw, Injury and Formula for each
   game, sorted by Raw. ⭐ is a 4+ edge (adjustable), 🎯 means the Formula is on
-  the same side, 🚑 means a starting QB is in doubt. Settings and save status
-  sit below it.
-- **Record**: every method on the raw and injury edges. *Live picks* are games
+  the same side, 🚑 means a starting QB is in doubt. **Log a bet**, settings and
+  save status sit below it.
+- **Record**: your logged bets, then every method on the raw and injury edges. *Live picks* are games
   saved before kickoff. *Season replay* re-runs the season with only what was
   known before each game.
 - **Details**
@@ -104,10 +104,16 @@ is already saved. You can still save by hand on This Week.
 Only games priced before kickoff count toward the record. Ratings move once
 results are in, so a line priced afterwards already knows the score.
 
+**Bets** are logged by hand on This Week with the line, price and units you
+took. They're graded on your own number, and compared with the closing line. A
+bet logged after kickoff is kept out of the main bet record. This repo is
+public, so log units, never dollars.
+
 | Folder | Holds |
 |---|---|
 | `history/` | Saved boards, one file per week |
 | `ratings/` | The power ratings a week was priced on |
+| `bets/` | Bets you logged, one file per season |
 | `lines/` | Daily and pre-kickoff log of lines and splits |
 | `formula/` | Final splits and opening lines for past weeks |
 | `audit/` | Save times for boards from before rows carried their own |
@@ -146,4 +152,5 @@ setup is in `SETUP_GUIDE.md`.
 python tests/test_scoring.py
 python tests/test_injury_formula.py
 python tests/test_autosave.py
+python tests/test_bets.py
 ```
