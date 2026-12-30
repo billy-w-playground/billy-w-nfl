@@ -19,7 +19,6 @@ from walters import ratings as ratings_files
 from walters import injury_value as inj_val
 from walters import formula_log as flog
 from walters import asof, autosave, lines, overlap
-from walters import bets as betlog      # 'bets' is a loop variable below
 from walters.board import (DEFAULT_HFA, SB_LOSER, SB_WINNER, bet_str,
                            board_rows, edge_cells, slate_of)
 from walters.datasources import openers as openers_api
@@ -77,14 +76,6 @@ def load_splits(season: int, week: int) -> dict:
         return splits_api.fetch(season, week)
     except Exception:
         return {}
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def load_bets(season: int) -> list[dict]:
-    """The bet log, from the repo. Raises on failure so an outage is never
-    mistaken for an empty log."""
-    return betlog.load(st.secrets.get("github_repo", ""),
-                     st.secrets.get("github_token", ""), season)
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -498,19 +489,6 @@ def record_box(col, label, graded, sub=""):
     return o
 
 
-def unlocked(key: str) -> bool:
-    """True once the save password is in. Draws the box until then."""
-    if not SAVE_PW or st.session_state.get("save_unlocked"):
-        return True
-    entered = st.text_input("Password to save", type="password", key=key)
-    if entered == SAVE_PW:
-        st.session_state["save_unlocked"] = True
-        st.rerun()
-    elif entered:
-        st.error("Wrong password.")
-    return False
-
-
 tab_week, tab_rec, tab_deep = st.tabs(
     ["🏈 This Week", "📊 Record", "🔧 Details"])
 with tab_deep:
@@ -524,7 +502,6 @@ with tab_form:
 # One table to act on. Settings are read before it and drawn below it.
 with tab_week:
     week_box = st.container()
-    bet_box = st.container()
     save_box = st.container()
     settings = st.expander("⚙️ Settings")
 
@@ -709,126 +686,6 @@ with screens_box:
         st.info("No totals sides clear those thresholds.")
 
 
-with bet_box, st.expander("✍️ Log a bet"):
-    if st.session_state.get("bet_msg"):
-        st.success(st.session_state.pop("bet_msg"))
-    if not (GH_TOKEN and GH_REPO):
-        st.info("Add `github_token` and `github_repo` in the app's Streamlit "
-                "**Secrets** to log bets.")
-    elif unlocked("bet_pw_input"):
-        _by_game = {f"{r['away']} @ {r['home']}": r for r in sorted(
-            results, key=lambda r: (bool(r.get("completed_scores")),
-                                    r.get("date_utc") or ""))}
-        b_game = st.selectbox(f"Week {int(week)} game", list(_by_game),
-                              key=f"bet_game_{season}_{week}")
-        br = _by_game[b_game]
-        ba, bh = br["away"], br["home"]
-        b_mkt = st.radio("Bet", betlog.MARKETS, horizontal=True, key="bet_mkt")
-        _sides = ["Over", "Under"] if b_mkt == "Total" else [ba, bh]
-        _k = f"{season}_{week}_{ba}_{bh}_{b_mkt}"
-        b_side = st.radio(
-            "Side", _sides, horizontal=True, key=f"bet_side_{_k}",
-            index=_sides.index(br["bet_side"])
-            if br["bet_side"] in _sides else 0)
-        _mh = br.get("market_home_spread")
-        if b_mkt == "Total":
-            _line = br.get("market_total")
-        else:
-            _line = None if _mh is None else (_mh if b_side == bh else -_mh)
-        l1, l2 = st.columns(2)
-        # Greyed out for a moneyline, not removed: the page keeps its shape.
-        b_line = l1.number_input(
-            "Line you got", value=None if b_mkt == "Moneyline" else
-            (None if _line is None else float(_line)), step=0.5, format="%.1f",
-            key=f"bet_line_{_k}_{b_side}", disabled=b_mkt == "Moneyline",
-            help="From your side: -3.5 if you laid it, 3.5 if you took it.")
-        b_where = l2.radio("Where", [betlog.BOOK, betlog.KALSHI], horizontal=True,
-                           key="bet_where")
-        p1, p2 = st.columns(2)
-        if b_where == betlog.KALSHI:
-            b_price = p1.number_input(
-                "Cents per contract, with fees", 1.0, 99.0, 52.0, 0.5,
-                format="%.1f", key="bet_price_k")
-        else:
-            b_price = p1.number_input("Odds", value=-110, step=5,
-                                      key="bet_price_b")
-        b_units = p2.number_input(
-            "Units risked", 0.05, 100.0, 1.0, 0.25, key="bet_units",
-            help="1 unit = your normal bet. On Kalshi it's what you paid.")
-        _started = bool(br.get("completed_scores")) or (
-            bool(br.get("date_utc")) and
-            autosave.kick(br) <= dt.datetime.now(dt.timezone.utc))
-        if _started:
-            st.caption("This game has kicked off, so the bet is marked as "
-                       "logged late and kept out of the main bet record.")
-        if st.button("Log bet", type="primary", use_container_width=True,
-                     key="bet_save"):
-            # After kickoff the model's line only counts if it was saved
-            # before; the Formula flag is filled in from the final splits.
-            _w = br.get("walters_home_line")
-            if _started:
-                _sr = saved_rows.get((ba, bh)) or {}
-                _w = (_sr.get("Walters (Home)") if hist.row_timing(
-                    _sr, int(week), load_audit(int(season))) in hist.COUNTED
-                    else None)
-            _f = ""
-            if splits.get((ba, bh)) and not _started:
-                _pool = ou_rows if b_mkt == "Total" else sp_rows
-                _f = int(any(x["Away"] == ba and x["Home"] == bh
-                             and x["Side"] == b_side for x in _pool))
-            _bet = dict(Week=int(week), Away=ba, Home=bh,
-                        Kickoff=br.get("date_utc") or "", Market=b_mkt,
-                        Side=b_side, Venue=b_where, Price=b_price,
-                        Line=None if b_mkt == "Moneyline" else b_line,
-                        Units=b_units, Formula=_f,
-                        Edge=betlog.edge_for(b_mkt, b_side, bh, b_line, _w, _mh))
-            _why = betlog.problem(_bet)
-            if _why:
-                st.error(_why)
-            else:
-                try:
-                    _new = betlog.add(GH_REPO, GH_TOKEN, int(season), _bet)
-                except Exception as e:
-                    st.error(f"Not logged — {e}")
-                else:
-                    load_bets.clear()
-                    st.session_state["bet_msg"] = (
-                        f"Logged {betlog.label(_bet)} at {betlog.price_txt(_bet)}, "
-                        f"{b_units:g}u." if _new
-                        else "That bet was already logged.")
-                    st.rerun()
-        st.caption("Your GitHub repo is public, so anyone can see logged "
-                   "bets. That's why this takes units, not dollars.")
-        try:
-            _mine = [b for b in load_bets(int(season))
-                     if str(b["Week"]) == str(int(week))]
-        except Exception as e:
-            _mine = []
-            st.warning(f"Couldn't read the bet log: {e}")
-        if _mine:
-            st.markdown(f"**Week {int(week)} bets**")
-            board_table(pd.DataFrame([{
-                "Bet": betlog.label(b), "Game": f"{b['Away']} @ {b['Home']}",
-                "Price": betlog.price_txt(b), "Units": b["Units"],
-            } for b in _mine]), team_cols=("Bet",), dim_cols=("Game",))
-            _ids = {b["Id"]: f"{betlog.label(b)} ({b['Away']} @ {b['Home']}), "
-                             f"{betlog.price_txt(b)}, {b['Units']}u"
-                    for b in _mine}
-            _gone = st.selectbox("Remove one", list(_ids), index=None,
-                                 format_func=_ids.get, key="bet_remove",
-                                 placeholder="Logged by mistake?")
-            if st.button("Remove bet", key="bet_remove_btn",
-                         disabled=_gone is None):
-                try:
-                    betlog.remove(GH_REPO, GH_TOKEN, int(season), _gone)
-                except Exception as e:
-                    st.error(f"Not removed — {e}")
-                else:
-                    load_bets.clear()
-                    st.session_state["bet_msg"] = f"Removed {_ids[_gone]}."
-                    st.rerun()
-
-
 with save_box:
     # Is the auto-save doing its job? Anything that got away shows up here.
     _now = dt.datetime.now(dt.timezone.utc)
@@ -865,7 +722,16 @@ with save_box, st.expander("Save by hand"):
     if not (GH_TOKEN and GH_REPO):
         st.info("Add `github_token` and `github_repo` in the app's Streamlit "
                 "**Secrets** to enable saving.")
-    elif unlocked("save_pw_input"):
+    elif SAVE_PW and not st.session_state.get("save_unlocked"):
+        entered = st.text_input("Password to save", type="password",
+                                key="save_pw_input")
+        if entered:
+            if entered == SAVE_PW:
+                st.session_state["save_unlocked"] = True
+                st.rerun()
+            else:
+                st.error("Wrong password.")
+    else:
         live_keys = {(r["away"], r["home"]) for r in live}
         is_live = pd.Series(
             [(a_, h_) in live_keys
@@ -1479,70 +1345,9 @@ with tab_rec:
     f_all = ([] if F.get("error") else
              flog.picks(F["rows"], F["closing"], max_against, max_bets,
                         max_money, min_diff))
-    st.markdown("#### My bets")
-    _bets, _bets_err = [], ""
-    if GH_TOKEN and GH_REPO:
-        try:
-            _bets = betlog.grade(load_bets(int(season)),
-                               load_closing(int(season)), f_all)
-        except Exception as e:
-            _bets_err = str(e)
-    _ontime = [b for b in _bets if not b["late"]]
-    _late = [b for b in _bets if b["late"]]
-
-    def bet_txt(o):
-        return (f"{o['W']}-{o['L']}" + (f"-{o['P']}" if o["P"] else "")
-                if o["n"] else "—")
-    if _bets_err:
-        st.warning(f"Couldn't read the bet log: {_bets_err}")
-    elif not _bets:
-        st.info("No bets logged yet. Add them under **Log a bet** on This "
-                "Week.")
-    else:
-        o = betlog.totals(_ontime)
-        _open = sum(1 for b in _bets if not b["result"])
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Record", bet_txt(o))
-        m2.metric("Units", f"{o['units']:+.2f}" if o["n"] else "—")
-        m3.metric("Return", "—" if o["roi"] is None else f"{o['roi']:+.1f}%")
-        m4.metric("vs close", "—" if o["clv"] is None
-                  else f"{o['clv']:+.2f} pts")
-        st.caption(
-            "Bets logged before kickoff, graded on your line and price."
-            + (f" At those prices you need {o['breakeven']:.1f}% to break "
-               f"even; you're at {o['win_pct']:.1f}%."
-               if o["win_pct"] is not None else "")
-            + " **vs close** is how much better your number was than the "
-              "closing line, on average."
-            + (f" {_open} still to be graded." if _open else ""))
-        if o["n"]:
-            board_table(pd.DataFrame([{
-                "": n, "Record": bet_txt(c), "Units": f"{c['units']:+.2f}",
-                "vs close": "" if c["clv"] is None else f"{c['clv']:+.2f}",
-            } for n, c in betlog.cuts(_ontime, min_edge) if c["n"]]),
-                team_cols=("",))
-        if _late:
-            c = betlog.totals(_late)
-            st.caption(f"Logged after kickoff, kept separate: {bet_txt(c)}, "
-                       f"{c['units']:+.2f}u.")
-        with st.expander("Every bet"):
-            board_table(pd.DataFrame([{
-                "Wk": b["week"], "Bet": betlog.label(b),
-                "Game": f"{b['Away']} @ {b['Home']}",
-                "Price": betlog.price_txt(b), "Units": f"{b['units']:g}",
-                "Edge": "" if b["edge"] is None else f"{b['edge']:+.1f}",
-                "Formula": "✓" if b["formula"] else "",
-                "Score": b["score"], "Result": b["result"],
-                "Won": "" if b["won"] is None else f"{b['won']:+.2f}",
-                "vs close": "" if b["clv"] is None else f"{b['clv']:+.1f}",
-                "Late": "✓" if b["late"] else "",
-            } for b in sorted(_bets, key=lambda b: (b["week"], b["LoggedAt"]),
-                              reverse=True)]),
-                team_cols=("Bet",), signal_cols=("Result",),
-                dim_cols=("Wk", "Game", "Score"))
     st.markdown("#### Live picks")
-    st.caption("Every pick the model made on games saved before kickoff, bet "
-               "or not, graded on the saved line.")
+    st.caption("Games you saved before kickoff, graded on the line you saved. "
+               "This is your real record.")
     board_table(record_table(rows_counted, f_all), team_cols=("",))
     st.markdown("#### Season replay")
     st.caption("The whole season run again, letting the model see only what "
