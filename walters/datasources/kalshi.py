@@ -40,6 +40,22 @@ def _num(v):
         return None
 
 
+def _team(code: str) -> str | None:
+    return "LAR" if code == "LA" else resolve(code)     # the Rams in 2025
+
+
+def find(keyed: dict, day: dt.date, away: str, home: str) -> tuple | None:
+    """The key in `keyed` for this game. The date in a ticker is the one it
+    was listed with, so a game moved by a day or two (every Week 18) keeps the
+    old one. At the Super Bowl either team may come first."""
+    for shift in (0, 1, -1, 2, -2):
+        d = day + dt.timedelta(days=shift)
+        for k in ((d, away, home), (d, home, away)):
+            if k in keyed:
+                return k
+    return None
+
+
 def event_game(event_ticker: str) -> tuple | None:
     """'KXNFLGAME-27JAN03DENNE' -> (date, 'DEN', 'NE')."""
     m = _EVENT.match(event_ticker or "")
@@ -50,7 +66,7 @@ def event_game(event_ticker: str) -> tuple | None:
     except ValueError:
         return None
     t = m.group(2)
-    fits = {(resolve(t[:i]), resolve(t[i:])) for i in (2, 3)
+    fits = {(_team(t[:i]), _team(t[i:])) for i in (2, 3)
             if len(t[:i]) <= 3 and len(t[i:]) <= 3}
     fits = {f for f in fits if all(f) and f[0] != f[1]}
     return (day, *fits.pop()) if len(fits) == 1 else None
@@ -65,11 +81,8 @@ def game_key(g: dict) -> tuple:
 
 
 def contracts(prices: dict, g: dict) -> list[dict]:
-    """This game's contracts. At the Super Bowl either team may be listed
-    first, so the order is tried both ways."""
-    day, away, home = game_key(g)
-    return prices.get((day, away, home)) or prices.get((day, home, away)) \
-        or []
+    """This game's contracts."""
+    return prices.get(find(prices, *game_key(g))) or []
 
 
 def parse(kind: str, markets: list[dict]) -> dict:
@@ -85,7 +98,7 @@ def parse(kind: str, markets: list[dict]) -> dict:
             side = "Over"
         else:
             tail = str(m.get("ticker", "")).rsplit("-", 1)[-1]
-            side = resolve(tail.rstrip("0123456789."))
+            side = _team(tail.rstrip("0123456789."))
             if side not in key[1:]:             # a tie contract, or unknown
                 continue
         if kind != "winner" and line is None:

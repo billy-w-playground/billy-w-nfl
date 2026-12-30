@@ -121,13 +121,13 @@ def test_event_tickers():
 
 
 def test_every_pair_of_teams_reads_one_way():
-    codes = [{"WSH": "WAS", "JAX": "JAC"}.get(t, t) for t in TEAMS]
+    codes = [{"WSH": "WAS", "JAX": "JAC"}.get(t, t) for t in TEAMS] + ["LA"]
+    want = dict({c: kalshi.resolve(c) for c in codes}, LA="LAR")
     for x in codes:
         for y in codes:
-            if x != y:
+            if want[x] != want[y]:
                 got = kalshi.event_game(f"KXNFLGAME-27JAN03{x}{y}")
-                assert got and got[1:] == (kalshi.resolve(x),
-                                           kalshi.resolve(y)), (x, y, got)
+                assert got and got[1:] == (want[x], want[y]), (x, y, got)
 
 
 def test_spread_quotes_cover_both_sides():
@@ -158,6 +158,9 @@ def test_prices_match_the_game_by_eastern_date():
     assert len(kalshi.contracts(p, swapped)) == 2
     assert not kalshi.contracts(p, dict(g, date_utc="2027-01-17T18:00:00"
                                                     "+00:00"))
+    # Moved from Sunday to Saturday after Kalshi listed it.
+    assert len(kalshi.contracts(p, dict(
+        g, date_utc="2027-01-02T21:30:00+00:00"))) == 2
     text = kalshi.append(kalshi.append(None, r), r)
     assert text.count("\n") == 5
 

@@ -110,7 +110,7 @@ results are in, so a line priced afterwards already knows the score.
 | `history/` | Saved boards, one file per week |
 | `ratings/` | The power ratings a week was priced on |
 | `lines/` | Daily and pre-kickoff log of lines and splits |
-| `kalshi/` | Kalshi winner, spread and total prices just before kickoff |
+| `kalshi/` | Kalshi winner, spread and total prices just before kickoff. 2025 and weeks 1-16 of 2026 were filled in afterwards by `python -m walters.kalshi_backfill` |
 | `formula/` | Final splits and opening lines for past weeks |
 | `audit/` | Save times for boards from before rows carried their own |
 
